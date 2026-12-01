@@ -1,7 +1,7 @@
 {
   "name": "dev.f2a.spoitable-color-changer",
   "displayName": "Spoitable Color Changer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "unity": "2022.3",
   "description": "アバターのテクスチャ(髪など)を、NDMF のビルド時にグラデーションで塗り替えるエディタ拡張。元のテクスチャとマテリアルは書き換えない。塗りマスク・グラデーションマスク・色の経路で、色を乗せる範囲と並びを決められる。",
   "author": {
