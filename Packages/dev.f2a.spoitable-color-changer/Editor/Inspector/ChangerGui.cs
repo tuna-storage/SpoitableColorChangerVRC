@@ -97,6 +97,8 @@ namespace faketuna.spoitable_color_changer.editor
                     DrawLayerSummary(component, preset);
                     MaskBindingGui.DrawOrphans(_so, preset);
                 }
+
+                MaterialOverridesGui.DrawSummary(component);
             }
 
             SccGui.Section("確認");

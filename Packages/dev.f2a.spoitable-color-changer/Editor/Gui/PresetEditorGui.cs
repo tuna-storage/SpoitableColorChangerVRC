@@ -662,6 +662,7 @@ namespace faketuna.spoitable_color_changer.editor
                 EditorGUI.BeginChangeCheck();
                 var next = GUILayout.Toolbar(mode.enumValueIndex, RangeModeOptions, EditorStyles.miniButton);
                 if (EditorGUI.EndChangeCheck()) mode.enumValueIndex = next;
+                DrawRangeClipboardButton();
             }
 
             var manual = mode.enumValueIndex == (int)LuminanceRangeMode.Manual;
@@ -746,6 +747,55 @@ namespace faketuna.spoitable_color_changer.editor
             }
 
             DrawCurve();
+        }
+
+        /// <summary>明るさのレンジ(モード・黒点・白点・端の処理・中間調)をまとめてコピー・貼り付けするボタン。</summary>
+        private void DrawRangeClipboardButton()
+        {
+            var content = new GUIContent("コピー ▾", "明るさのレンジの設定をまとめてコピー・貼り付け(テキストなので別のプロジェクトにも貼れる)");
+            var rect = GUILayoutUtility.GetRect(content, EditorStyles.miniButton, GUILayout.ExpandWidth(false));
+            if (!GUI.Button(rect, content, EditorStyles.miniButton)) return;
+
+            var preset = _so.targetObject as SpoitableColorPreset;
+            var menu = new GenericMenu();
+            menu.AddItem(new GUIContent("コピー"), false, () =>
+            {
+                if (preset == null) return;
+                using (var so = new SerializedObject(preset)) PresetClipboard.CopyRange(so);
+                Inform("明るさのレンジをコピーしました", MessageType.Info);
+            });
+            if (PresetClipboard.HasRange)
+            {
+                menu.AddItem(new GUIContent("貼り付け"), false, () =>
+                {
+                    if (preset == null) return;
+                    bool manual;
+                    using (var so = new SerializedObject(preset))
+                    {
+                        if (!PresetClipboard.PasteRange(so, out manual)) return;
+                        so.ApplyModifiedProperties();
+                    }
+
+                    Undo.SetCurrentGroupName("明るさのレンジを貼り付け");
+                    InternalEditorUtility.RepaintAllViews();
+                    if (manual)
+                    {
+                        // 手動の黒点・白点はコピー元のテクスチャの明るさで決めた値なので、別のテクスチャでは意味が変わる
+                        Inform("明るさのレンジを貼り付けました。手動の黒点・白点はコピー元のテクスチャ用の値なので、" +
+                               "このテクスチャで合っているか分布のグラフで確かめてください。", MessageType.Warning);
+                    }
+                    else
+                    {
+                        Inform("明るさのレンジを貼り付けました", MessageType.Info);
+                    }
+                });
+            }
+            else
+            {
+                menu.AddDisabledItem(new GUIContent("貼り付け(クリップボードにレンジのコピーなし)"));
+            }
+
+            menu.DropDown(rect);
         }
 
         /// <summary>黒点・白点の扱い(クリップ・ソフトニー・圧縮)と中間調。</summary>

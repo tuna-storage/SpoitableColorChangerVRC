@@ -51,6 +51,7 @@ namespace faketuna.spoitable_color_changer.editor
             Path = 1,
             Mask = 2,
             Other = 3,
+            Material = 4,
         }
 
         private const int OpNew = 0;
@@ -186,6 +187,8 @@ namespace faketuna.spoitable_color_changer.editor
         {
             // ウィンドウを閉じたら保存して、作業用データと履歴を手放す(プレビューは保存した PNG に戻る)
             PaintSession.SaveAndCloseAll();
+            // 素の状態の切り替えはこのウィンドウにしかないので、閉じたら元の表示に戻す
+            RecolorPreviewFilter.NeutralPreview.Value = false;
             SourcePixels.ClearCache();
             UvIslands.ClearCache();
             _uv = null;

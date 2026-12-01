@@ -86,6 +86,15 @@ namespace faketuna.spoitable_color_changer.editor
                 {
                     _gui.DrawRange(null);
                 }
+
+                SccGui.Section("マテリアルの上書き", note: "このプリセットを使うマテリアルすべてに効く");
+                using (SccGui.Body())
+                {
+                    GUILayout.Label("影色などのマテリアルの設定を、元のマテリアルは書き換えずに、プレビューとビルドで上書きします。" +
+                                    "対象のマテリアルで色を変えている設定の検出は、コンポーネントのエディタの「マテリアル」タブにあります。",
+                        SccGui.Hint);
+                    MaterialOverridesGui.DrawOverrides(_gui.SerializedObject, null, null);
+                }
             }
             finally
             {

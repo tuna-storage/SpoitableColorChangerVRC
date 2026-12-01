@@ -291,6 +291,7 @@ namespace faketuna.spoitable_color_changer.editor
             new GUIContent("経路", "色の経路(点を結んだ線に沿ってこのレイヤーの色を並べる)"),
             new GUIContent("マスク", "このレイヤーの色が乗る範囲(塗りマスク・画像マスク・グラデーションマスク)と選択範囲"),
             new GUIContent("その他", "プリセットと明るさ、表示"),
+            new GUIContent("マテリアル", "対象のマテリアルの設定(色を変えている設定の検出・中立に戻す・影色などの上書き)"),
         };
 
         /// <summary>
@@ -345,6 +346,9 @@ namespace faketuna.spoitable_color_changer.editor
                     case PanelTab.Mask:
                         DrawMaskSection(component, session, source);
                         DrawSelectionSection(session);
+                        break;
+                    case PanelTab.Material:
+                        DrawMaterialTab(preset);
                         break;
                     default:
                         DrawPresetSection(component, source);
