@@ -99,41 +99,65 @@ namespace faketuna.spoitable_color_changer.editor
 
         // ------------------------------------------------------------------ マテリアルの上書き
 
-        public static void CopyOverrides(SerializedObject preset)
+        /// <summary>上書きのうち、items に入っている項目だけをコピーする(null ならすべて)。コピーした数を返す。</summary>
+        public static int CopyOverrides(SerializedObject preset, ICollection<string> items)
         {
             var list = preset.FindProperty(nameof(SpoitableColorPreset.materialOverrides));
             var data = new OverridesData { format = OverridesFormat, version = Version };
             for (var i = 0; i < list.arraySize; i++)
             {
                 var e = list.ArrayElement(i);
-                data.overrides.Add(new MaterialOverride(
-                    e.FindPropertyRelative(nameof(MaterialOverride.item)).stringValue,
+                var item = e.FindPropertyRelative(nameof(MaterialOverride.item)).stringValue;
+                if (items != null && !items.Contains(item)) continue;
+                data.overrides.Add(new MaterialOverride(item,
                     e.FindPropertyRelative(nameof(MaterialOverride.value)).vector4Value,
                     e.FindPropertyRelative(nameof(MaterialOverride.enabled)).boolValue));
             }
 
             GUIUtility.systemCopyBuffer = JsonUtility.ToJson(data, true);
+            return data.overrides.Count;
         }
 
-        public static bool HasOverrides => ReadOverrides() != null;
-
-        /// <summary>クリップボードの上書きで、プリセットの上書きをすべて置き換える。貼った項目の数を返す(読めなければ -1)。</summary>
-        public static int PasteOverrides(SerializedObject preset)
+        /// <summary>
+        /// クリップボードの上書きを、プリセットの上書きに差分で貼る。同じ項目があれば値と有効/無効を書き換え、なければ末尾に足す。
+        /// クリップボードにない項目はそのまま残す。読めなければ false。
+        /// </summary>
+        public static bool PasteOverrides(SerializedObject preset, out int updated, out int added)
         {
+            updated = 0;
+            added = 0;
             var items = ReadOverrides();
-            if (items == null) return -1;
+            if (items == null) return false;
             var list = preset.FindProperty(nameof(SpoitableColorPreset.materialOverrides));
-            list.arraySize = items.Count;
-            for (var i = 0; i < items.Count; i++)
+            foreach (var o in items)
             {
-                var e = list.ArrayElement(i);
-                e.FindPropertyRelative(nameof(MaterialOverride.item)).stringValue = items[i].item;
-                e.FindPropertyRelative(nameof(MaterialOverride.enabled)).boolValue = items[i].enabled;
-                e.FindPropertyRelative(nameof(MaterialOverride.value)).vector4Value = items[i].value;
+                var index = -1;
+                for (var i = 0; i < list.arraySize; i++)
+                {
+                    if (list.ArrayElement(i).FindPropertyRelative(nameof(MaterialOverride.item)).stringValue != o.item) continue;
+                    index = i;
+                    break;
+                }
+
+                if (index >= 0)
+                {
+                    updated++;
+                }
+                else
+                {
+                    index = list.arraySize;
+                    list.arraySize++;
+                    added++;
+                }
+
+                var e = list.ArrayElement(index);
+                e.FindPropertyRelative(nameof(MaterialOverride.item)).stringValue = o.item;
+                e.FindPropertyRelative(nameof(MaterialOverride.enabled)).boolValue = o.enabled;
+                e.FindPropertyRelative(nameof(MaterialOverride.value)).vector4Value = o.value;
             }
 
             MaterialOverridesGui.MarkSchema(preset);
-            return items.Count;
+            return true;
         }
 
         private static List<MaterialOverride> ReadOverrides()

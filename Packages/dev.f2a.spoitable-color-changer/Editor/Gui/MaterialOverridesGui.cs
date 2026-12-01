@@ -205,13 +205,38 @@ namespace faketuna.spoitable_color_changer.editor
         public static void DrawOverrides(SerializedObject preset, Material sample, Action<string> notify)
         {
             var list = ListOf(preset);
+            var selecting = IsSelecting(preset);
+            if (selecting)
+            {
+                // 選んでいる間に Undo などで消えた項目は、コピーの数に入れない
+                var ids = new HashSet<string>();
+                for (var i = 0; i < list.arraySize; i++)
+                {
+                    ids.Add(list.ArrayElement(i).FindPropertyRelative(nameof(MaterialOverride.item)).stringValue);
+                }
+
+                s_selectedItems.RemoveWhere(id => !ids.Contains(id));
+                GUILayout.Label("コピーする項目にチェックを付けてください", SccGui.Hint);
+            }
             using (new EditorGUILayout.HorizontalScope())
             {
-                GUILayout.Label(list.arraySize == 0 ? "上書きはありません(マテリアルの値のまま)" : $"{list.arraySize} 項目",
-                    SccGui.Hint);
+                if (!selecting)
+                {
+                    GUILayout.Label(list.arraySize == 0 ? "上書きはありません(マテリアルの値のまま)" : $"{list.arraySize} 項目",
+                        SccGui.Hint);
+                }
+
                 GUILayout.FlexibleSpace();
-                DrawAddButton(preset, sample);
-                DrawClipboardButton(preset, notify);
+                if (selecting)
+                {
+                    DrawSelectionButtons(preset, notify);
+                }
+                else
+                {
+                    DrawAddButton(preset, sample);
+                    DrawCopyButton(preset);
+                    DrawPasteButton(preset, notify);
+                }
             }
 
             var remove = -1;
@@ -222,6 +247,12 @@ namespace faketuna.spoitable_color_changer.editor
                 var enabled = e.FindPropertyRelative(nameof(MaterialOverride.enabled));
                 var value = e.FindPropertyRelative(nameof(MaterialOverride.value));
                 var item = MaterialItems.Find(id);
+
+                if (selecting)
+                {
+                    DrawSelectionRow(id, item, enabled.boolValue, value.vector4Value);
+                    continue;
+                }
 
                 using (new EditorGUILayout.HorizontalScope())
                 {
@@ -364,42 +395,127 @@ namespace faketuna.spoitable_color_changer.editor
             }
         }
 
-        private static void DrawClipboardButton(SerializedObject preset, Action<string> notify)
+        // ------------------------------------------------------------------ 項目を選んでコピー・差分で貼り付け
+
+        /// <summary>項目を選んでいるプリセット(1 つだけ)と、コピーにチェックを付けた項目。</summary>
+        private static int s_selectingPreset;
+
+        private static readonly HashSet<string> s_selectedItems = new HashSet<string>();
+
+        private static bool IsSelecting(SerializedObject preset)
         {
-            var content = new GUIContent("コピー ▾", "上書きの一覧をまとめてコピー・貼り付け(テキストなので別のプロジェクトにも貼れる)");
-            var rect = GUILayoutUtility.GetRect(content, EditorStyles.miniButton, GUILayout.ExpandWidth(false));
-            if (!GUI.Button(rect, content, EditorStyles.miniButton)) return;
+            return s_selectingPreset != 0 && preset.targetObject != null &&
+                   preset.targetObject.GetInstanceID() == s_selectingPreset;
+        }
 
-            var target = preset.targetObject as SpoitableColorPreset;
-            var menu = new GenericMenu();
-            menu.AddItem(new GUIContent("コピー"), false, () =>
+        private static void EndSelecting()
+        {
+            s_selectingPreset = 0;
+            s_selectedItems.Clear();
+        }
+
+        /// <summary>「コピー」: 項目を選ぶ状態にする(はじめは全部にチェック)。</summary>
+        private static void DrawCopyButton(SerializedObject preset)
+        {
+            var list = ListOf(preset);
+            using (new EditorGUI.DisabledScope(list.arraySize == 0))
             {
-                if (target == null) return;
-                using (var so = new SerializedObject(target)) PresetClipboard.CopyOverrides(so);
-                notify?.Invoke("マテリアルの上書きをコピーしました");
-            });
-            if (PresetClipboard.HasOverrides)
-            {
-                menu.AddItem(new GUIContent("貼り付け(今の上書きを置き換える)"), false, () =>
+                if (!GUILayout.Button(new GUIContent("コピー", "コピーする項目を選ぶ(テキストでコピーするので、別のプロジェクトにも貼れる)"),
+                        EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
                 {
-                    if (target == null) return;
-                    int count;
-                    using (var so = new SerializedObject(target))
-                    {
-                        count = PresetClipboard.PasteOverrides(so);
-                        so.ApplyModifiedProperties();
-                    }
-
-                    Undo.SetCurrentGroupName("マテリアルの上書きを貼り付け");
-                    notify?.Invoke($"マテリアルの上書きを貼り付けました({count} 項目)");
-                });
+                    return;
+                }
             }
-            else
+
+            s_selectingPreset = preset.targetObject.GetInstanceID();
+            s_selectedItems.Clear();
+            for (var i = 0; i < list.arraySize; i++)
             {
-                menu.AddDisabledItem(new GUIContent("貼り付け(クリップボードに上書きのコピーなし)"));
+                s_selectedItems.Add(list.ArrayElement(i).FindPropertyRelative(nameof(MaterialOverride.item)).stringValue);
             }
 
-            menu.DropDown(rect);
+            // 欄の数が変わるので、このフレームはここまで
+            GUIUtility.ExitGUI();
+        }
+
+        /// <summary>選んでいる間のボタン:「キャンセル」と「コピー」(チェックした項目だけ)。</summary>
+        private static void DrawSelectionButtons(SerializedObject preset, Action<string> notify)
+        {
+            if (GUILayout.Button("キャンセル", EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+            {
+                EndSelecting();
+                GUIUtility.ExitGUI();
+            }
+
+            using (new EditorGUI.DisabledScope(s_selectedItems.Count == 0))
+            {
+                if (GUILayout.Button(new GUIContent($"コピー({s_selectedItems.Count})", "チェックした項目だけをコピーする"),
+                        EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                {
+                    var count = PresetClipboard.CopyOverrides(preset, s_selectedItems);
+                    EndSelecting();
+                    Tell(notify, $"マテリアルの上書きを {count} 項目コピーしました");
+                    GUIUtility.ExitGUI();
+                }
+            }
+        }
+
+        /// <summary>選んでいる間の 1 行: コピーするかのチェック・項目名・値(編集はしない)。</summary>
+        private static void DrawSelectionRow(string id, MaterialItem item, bool enabled, Vector4 value)
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUI.BeginChangeCheck();
+                var on = EditorGUILayout.ToggleLeft(new GUIContent(item?.Label ?? id, "チェックした項目をコピーする"),
+                    s_selectedItems.Contains(id));
+                if (EditorGUI.EndChangeCheck())
+                {
+                    if (on) s_selectedItems.Add(id);
+                    else s_selectedItems.Remove(id);
+                }
+
+                // パネルの幅を押し広げないよう、値は短く書いて幅を抑える
+                var text = item == null ? "" : ShortValueText(item.Kind, value);
+                if (!enabled) text = "(オフ) " + text;
+                GUILayout.Label(new GUIContent(text, text), SccGui.Badge, GUILayout.MaxWidth(110f));
+            }
+        }
+
+        /// <summary>
+        /// 「貼り付け」: クリップボードの上書きを差分で貼る。同じ項目は上書きし、ない項目は足し、クリップボードにない項目は残す。
+        /// </summary>
+        private static void DrawPasteButton(SerializedObject preset, Action<string> notify)
+        {
+            if (!GUILayout.Button(new GUIContent("貼り付け",
+                        "コピーした上書きを貼る。同じ項目は値を上書きし、ない項目は足す。ここにだけある項目はそのまま残す"),
+                    EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+            {
+                return;
+            }
+
+            if (!PresetClipboard.PasteOverrides(preset, out var updated, out var added))
+            {
+                Tell(notify, "クリップボードにマテリアルの上書きのコピーがありません");
+                return;
+            }
+
+            preset.ApplyModifiedProperties();
+            Undo.SetCurrentGroupName("マテリアルの上書きを貼り付け");
+            Tell(notify, $"マテリアルの上書きを貼り付けました(上書き {updated}・追加 {added})");
+            GUIUtility.ExitGUI();
+        }
+
+        /// <summary>結果の一言。出し先がなければ(プリセットのインスペクタ)、そのウィンドウの通知に出す。</summary>
+        private static void Tell(Action<string> notify, string message)
+        {
+            if (notify != null)
+            {
+                notify(message);
+                return;
+            }
+
+            var window = EditorWindow.mouseOverWindow != null ? EditorWindow.mouseOverWindow : EditorWindow.focusedWindow;
+            if (window != null) window.ShowNotification(new GUIContent(message), 2.0);
         }
 
         // ------------------------------------------------------------------ 効く範囲
@@ -474,6 +590,21 @@ namespace faketuna.spoitable_color_changer.editor
         }
 
         // ------------------------------------------------------------------ 表示
+
+        /// <summary>値の短い表示(コピーする項目を選ぶ行用)。</summary>
+        private static string ShortValueText(MaterialValueKind kind, Vector4 v)
+        {
+            var ci = CultureInfo.InvariantCulture;
+            switch (kind)
+            {
+                case MaterialValueKind.Vector:
+                    return string.Format(ci, "({0:0.##}, {1:0.##}, {2:0.##}, {3:0.##})", v.x, v.y, v.z, v.w);
+                case MaterialValueKind.Texture:
+                    return "外す";
+                default:
+                    return ValueText(kind, v);
+            }
+        }
 
         private static string ValueText(MaterialValueKind kind, Vector4 v)
         {
