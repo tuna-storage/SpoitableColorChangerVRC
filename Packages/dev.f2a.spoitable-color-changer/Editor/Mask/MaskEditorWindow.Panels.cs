@@ -433,6 +433,12 @@ namespace faketuna.spoitable_color_changer.editor
                 },
                 Badge = name => target != null ? MaskBadge(target.FindMask(name)) : null,
                 Layout = PathStopLayout,
+                Notify = message =>
+                {
+                    SetMessage(message);
+                    Repaint();
+                },
+                NameReserved = name => target != null && MaskBindingGui.FindIndex(ComponentObject(), name) >= 0,
                 CanRename = (oldName, newName) =>
                 {
                     if (target == null) return null;

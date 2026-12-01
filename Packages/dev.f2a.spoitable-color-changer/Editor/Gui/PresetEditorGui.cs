@@ -48,9 +48,18 @@ namespace faketuna.spoitable_color_changer.editor
         private string _renameError;
         private string _renameErrorLayer; // 警告を出したレイヤーの名前(ほかのレイヤーでは出さない)
         private string _layerSignature; // レイヤーの名前の並び。並べ替え・追加・削除・Undo を見分ける
+        private string _notice; // レイヤー一覧の下に出す一言(コピー・貼り付けの結果)
+        private MessageType _noticeType;
+        private bool _clearNotice; // 次の Layout で _notice を消す(イベントの途中で欄の数を変えないため)
 
         /// <summary>レイヤーの右端に出す一言(マスクの有無など)。null なら出さない。</summary>
         public Func<string, string> Badge;
+
+        /// <summary>
+        /// コピー・貼り付けがうまくいったときの一言の出し先(ステータスバーなど)。null ならレイヤー一覧の下に出す。
+        /// 貼り付けられなかった理由は、長くなるのでいつも一覧の下に出す。
+        /// </summary>
+        public Action<string> Notify;
 
         /// <summary>一覧でレイヤーを選んだとき(レイヤー名)。</summary>
         public Action<string> Selected;
@@ -60,6 +69,12 @@ namespace faketuna.spoitable_color_changer.editor
 
         /// <summary>名前を変えてよいか(古い名前, 新しい名前)。だめなら理由を返す。null なら変えてよい。</summary>
         public Func<string, string, string> CanRename;
+
+        /// <summary>
+        /// 新しいレイヤーに使うと困る名前か(削除したレイヤーのマスクの割り当てが同じ名前で残っていて、新しいレイヤーが
+        /// それを引き継いでしまう)。true なら、追加・貼り付けで別の名前にする。
+        /// </summary>
+        public Func<string, bool> NameReserved;
 
         /// <summary>レイヤーのバーの表示の切り替え(色の経路の Relative など)。null を返せば今までどおり。</summary>
         public Func<string, StopLayout> Layout;
@@ -137,15 +152,44 @@ namespace faketuna.spoitable_color_changer.editor
             return layers.ArrayElement(index).FindPropertyRelative(nameof(ColorLayer.name)).stringValue;
         }
 
+        private static int IndexIn(SerializedProperty layers, string layerName)
+        {
+            for (var i = 0; i < layers.arraySize; i++)
+            {
+                if (NameAt(layers, i) == layerName) return i;
+            }
+
+            return -1;
+        }
+
         // ------------------------------------------------------------------ レイヤー一覧
 
         public void DrawLayerList(string selectedName)
         {
             if (_so == null) return;
             if (_list == null) CreateList();
+            if (_clearNotice && Event.current.type == EventType.Layout)
+            {
+                _notice = null;
+                _clearNotice = false;
+            }
+
             _list.serializedProperty = Layers;
             _list.index = IndexOf(selectedName);
-            _list.DoLayoutList();
+            using (var scope = new EditorGUILayout.VerticalScope())
+            {
+                _list.DoLayoutList();
+
+                // 行の外(レイヤーがないときの空きや、下の +/− の並び)の右クリックでも、新しいレイヤーとして貼り付けられるようにする
+                var e = Event.current;
+                if (e.type == EventType.ContextClick && scope.rect.Contains(e.mousePosition))
+                {
+                    ShowLayerMenu(-1);
+                    e.Use();
+                }
+            }
+
+            if (_notice != null) EditorGUILayout.HelpBox(_notice, _noticeType);
         }
 
         private void CreateList()
@@ -162,6 +206,8 @@ namespace faketuna.spoitable_color_changer.editor
                     {
                         Selected?.Invoke(NameAt(list.serializedProperty, list.index));
                     }
+
+                    _clearNotice = true;
                 },
                 drawFooterCallback = DrawFooter,
             };
@@ -178,6 +224,18 @@ namespace faketuna.spoitable_color_changer.editor
         {
             var layers = Layers;
             if (index >= layers.arraySize) return;
+
+            // 行の右クリックでコピー・貼り付け(左の並べ替えのつまみと、右の余白の上も含める)
+            var e = Event.current;
+            if (e.type == EventType.ContextClick &&
+                new Rect(rect.x - DragHandleWidth, rect.y, rect.width + DragHandleWidth + RowRightPadding, rect.height)
+                    .Contains(e.mousePosition))
+            {
+                ShowLayerMenu(index);
+                e.Use();
+                return;
+            }
+
             var layer = layers.ArrayElement(index);
             var name = layer.FindPropertyRelative(nameof(ColorLayer.name)).stringValue;
             var visible = layer.FindPropertyRelative(nameof(ColorLayer.visible));
@@ -291,20 +349,194 @@ namespace faketuna.spoitable_color_changer.editor
             return name;
         }
 
-        private static string UniqueName(HashSet<string> names, string baseName)
+        private string UniqueName(HashSet<string> names, string baseName)
         {
-            if (!names.Contains(baseName) && baseName != "レイヤー") return baseName;
+            if (!Taken(names, baseName) && baseName != "レイヤー") return baseName;
             for (var i = names.Count + 1;; i++)
             {
                 var candidate = $"{baseName}{i}";
-                if (!names.Contains(candidate)) return candidate;
+                if (!Taken(names, candidate)) return candidate;
             }
+        }
+
+        /// <summary>今のレイヤーの名前か、マスクの割り当てが残っている名前。</summary>
+        private bool Taken(HashSet<string> names, string name)
+        {
+            return names.Contains(name) || NameReserved?.Invoke(name) == true;
         }
 
         private static void SetStop(SerializedProperty stop, float position, Color color)
         {
             stop.FindPropertyRelative(nameof(ColorStop.position)).floatValue = position;
             stop.FindPropertyRelative(nameof(ColorStop.color)).colorValue = color;
+        }
+
+        // ------------------------------------------------------------------ コピー・貼り付け
+
+        /// <summary>ReorderableList の行の左にある並べ替えのつまみの幅。</summary>
+        private const float DragHandleWidth = 20f;
+
+        /// <summary>ReorderableList が行の中身の右に空ける余白。</summary>
+        private const float RowRightPadding = 6f;
+
+        /// <summary>
+        /// レイヤーの右クリックメニュー。index が -1(行の外)ならコピーと上書きは出さず、新しいレイヤーとしての貼り付けだけ。
+        /// 書き込みはメニューを閉じたあと(OnGUI の外)に、その時のプリセットに対して行う。
+        /// </summary>
+        private void ShowLayerMenu(int index)
+        {
+            var preset = _so?.targetObject as SpoitableColorPreset;
+            if (preset == null) return;
+            var layers = Layers;
+            var name = index >= 0 && index < layers.arraySize ? NameAt(layers, index) : null;
+            if (name != null)
+            {
+                Selected?.Invoke(name);
+                _clearNotice = true;
+            }
+
+            var clip = LayerClipboard.Read();
+            var menu = new GenericMenu();
+            var copy = new GUIContent("コピー(色の設定)");
+            if (name != null) menu.AddItem(copy, false, () => CopyLayer(preset, name));
+            else menu.AddDisabledItem(copy);
+
+            menu.AddSeparator("");
+            menu.AddDisabledItem(new GUIContent(clip != null
+                ? $"クリップボード: 「{MenuText(clip.name)}」(ストップ {clip.stops.Count} 個)"
+                : "クリップボード: レイヤーのコピーなし"));
+            var overwrite = new GUIContent("貼り付け: このレイヤーに上書き");
+            if (clip != null && name != null) menu.AddItem(overwrite, false, () => PasteOver(preset, name, clip));
+            else menu.AddDisabledItem(overwrite);
+            var insert = new GUIContent("貼り付け: 新しいレイヤーとして追加");
+            if (clip != null) menu.AddItem(insert, false, () => PasteNew(preset, name, clip));
+            else menu.AddDisabledItem(insert);
+            menu.ShowAsContext();
+        }
+
+        /// <summary>メニューの項目名に使える形にする(「/」は階層の区切りになるので似た文字に置き換える)。</summary>
+        private static string MenuText(string text)
+        {
+            return string.IsNullOrEmpty(text) ? "(名前なし)" : text.Replace("/", "∕");
+        }
+
+        private void CopyLayer(SpoitableColorPreset preset, string name)
+        {
+            if (preset == null) return;
+            var layer = preset.layers.Find(l => l != null && l.name == name);
+            if (layer == null) return;
+
+            // Relative Grade で表示の位置を上書きしているときは、見えているとおりの位置でコピーする
+            var stops = new List<ColorStop>(layer.stops);
+            var positions = Layout?.Invoke(name)?.Positions;
+            if (positions != null && positions.Length == stops.Count)
+            {
+                for (var i = 0; i < stops.Count; i++) stops[i] = new ColorStop(positions[i], stops[i].color);
+            }
+
+            LayerClipboard.Copy(layer, stops);
+            Inform($"「{name}」の色の設定をコピーしました", MessageType.Info);
+        }
+
+        /// <summary>name のレイヤーの色の設定を clip で置き換える(名前とマスクの割り当てはそのまま)。</summary>
+        private void PasteOver(SpoitableColorPreset preset, string name, ColorLayer clip)
+        {
+            if (preset == null) return;
+            using (var so = new SerializedObject(preset))
+            {
+                var layers = so.FindProperty(nameof(SpoitableColorPreset.layers));
+                var index = IndexIn(layers, name);
+                if (index < 0) return;
+                var element = layers.ArrayElement(index);
+                var count = element.FindPropertyRelative(nameof(ColorLayer.stops)).arraySize;
+                if (Layout?.Invoke(name)?.LockPositions == true && clip.stops.Count != count)
+                {
+                    Inform($"「{name}」は色の経路(Relative Grade)を使っていて、ストップの数が点の数({count} 個)で決まっています。" +
+                           $"コピーしたレイヤーのストップは {clip.stops.Count} 個なので、上書きできません。" +
+                           "新しいレイヤーとして貼り付けるか、点の数をそろえてください。", MessageType.Warning);
+                    return;
+                }
+
+                WriteLayer(element, clip);
+                so.ApplyModifiedProperties();
+            }
+
+            Undo.SetCurrentGroupName($"レイヤー「{name}」に貼り付け");
+            AfterPaste();
+            Inform($"「{name}」に「{clip.name}」の色の設定を貼り付けました", MessageType.Info);
+        }
+
+        /// <summary>clip を新しいレイヤーとして、after のレイヤーの直後(after がなければ末尾)に足す。</summary>
+        private void PasteNew(SpoitableColorPreset preset, string after, ColorLayer clip)
+        {
+            if (preset == null) return;
+            string name;
+            using (var so = new SerializedObject(preset))
+            {
+                var layers = so.FindProperty(nameof(SpoitableColorPreset.layers));
+                var names = new HashSet<string>();
+                for (var i = 0; i < layers.arraySize; i++) names.Add(NameAt(layers, i));
+                name = clip.name.Length == 0 ? UniqueName(names, "レイヤー")
+                    : Taken(names, clip.name) ? UniqueName(names, clip.name + " コピー")
+                    : clip.name;
+
+                var source = after != null ? IndexIn(layers, after) : -1;
+                int index;
+                if (source >= 0)
+                {
+                    layers.InsertArrayElementAtIndex(source); // 中身はこのあとすべて書き換える
+                    index = source + 1;
+                }
+                else
+                {
+                    index = layers.arraySize;
+                    layers.arraySize++;
+                }
+
+                var element = layers.ArrayElement(index);
+                element.FindPropertyRelative(nameof(ColorLayer.name)).stringValue = name;
+                WriteLayer(element, clip);
+                so.ApplyModifiedProperties();
+            }
+
+            Undo.SetCurrentGroupName($"レイヤー「{name}」を貼り付け");
+            AfterPaste();
+            Selected?.Invoke(name);
+            Inform($"「{name}」を新しいレイヤーとして貼り付けました", MessageType.Info);
+        }
+
+        /// <summary>名前以外の色の設定(表示・不透明度・彩度・ストップ)を書き込む。</summary>
+        private static void WriteLayer(SerializedProperty element, ColorLayer layer)
+        {
+            element.FindPropertyRelative(nameof(ColorLayer.visible)).boolValue = layer.visible;
+            element.FindPropertyRelative(nameof(ColorLayer.opacity)).floatValue = layer.opacity;
+            element.FindPropertyRelative(nameof(ColorLayer.saturation)).floatValue = layer.saturation;
+            var stops = element.FindPropertyRelative(nameof(ColorLayer.stops));
+            stops.arraySize = layer.stops.Count;
+            for (var i = 0; i < layer.stops.Count; i++) SetStop(stops.ArrayElement(i), layer.stops[i].position, layer.stops[i].color);
+        }
+
+        private void AfterPaste()
+        {
+            // 番号(propertyPath)で持っている表示用の状態(選んだストップ・HEX の下書き・サムネイル)は捨てる
+            _gradient.Clear();
+            _previews.Clear();
+            InternalEditorUtility.RepaintAllViews();
+        }
+
+        private void Inform(string message, MessageType type)
+        {
+            _clearNotice = false;
+            if (type == MessageType.Info && Notify != null)
+            {
+                _notice = null;
+                Notify(message);
+                return;
+            }
+
+            _notice = message;
+            _noticeType = type;
+            InternalEditorUtility.RepaintAllViews();
         }
 
         // ------------------------------------------------------------------ 選んだレイヤーのプロパティ
