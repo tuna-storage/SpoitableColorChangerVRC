@@ -69,6 +69,15 @@ namespace faketuna.spoitable_color_changer.editor
                     ColorCompareWindow.Open(component, editor != null && editor.Target == component ? editor.LayerName : null);
                     GUIUtility.ExitGUI();
                 }
+
+                if (GUILayout.Button(new GUIContent("色さがし", "目隠しで候補を選んでいき、色相 → 彩度 → 明度の順に好みの色へ寄せていくウィンドウを開く"),
+                        GUILayout.Height(30f), GUILayout.Width(80f)))
+                {
+                    _so.ApplyModifiedProperties();
+                    var editor = MaskEditorWindow.Active;
+                    ColorSearchWindow.Open(component, editor != null && editor.Target == component ? editor.LayerName : null);
+                    GUIUtility.ExitGUI();
+                }
             }
 
             EditorGUILayout.Space();

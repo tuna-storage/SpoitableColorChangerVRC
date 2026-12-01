@@ -441,6 +441,14 @@ namespace faketuna.spoitable_color_changer.editor
                         ColorCompareWindow.Open(target, LayerName);
                         GUIUtility.ExitGUI();
                     }
+
+                    if (GUILayout.Button(new GUIContent("色さがし", "色さがしのウィンドウを開く(目隠しで候補を選んでいき、" +
+                                                                "色相 → 彩度 → 明度の順に好みの色へ寄せていく)"),
+                            EditorStyles.toolbarButton, GUILayout.Width(56f)))
+                    {
+                        ColorSearchWindow.Open(target, LayerName);
+                        GUIUtility.ExitGUI();
+                    }
                 }
 
                 SccGui.VerticalSeparator();

@@ -6,8 +6,8 @@ using Object = UnityEngine.Object;
 
 namespace faketuna.spoitable_color_changer.editor
 {
-    /// <summary>色の比較のグリッド(ライト × 候補)の表示と操作、目隠しモード。</summary>
-    internal sealed partial class ColorCompareWindow
+    /// <summary>候補のグリッド(ライト × 候補)の表示と、カメラの操作・クリック。</summary>
+    internal abstract partial class CompareWindowBase
     {
         private const float RowHeaderWidth = 78f;
         private const float ColumnLabelHeight = 20f;
@@ -25,7 +25,7 @@ namespace faketuna.spoitable_color_changer.editor
         private int _cellCols;
         private int _cellPixels;
 
-        // ドラッグの状態(左: 回転、中: 平行移動。動かさずに離した左クリックは採用)
+        // ドラッグの状態(左: 回転、中: 平行移動。動かさずに離した左クリックは OnCellClicked)
         private int _dragButton = -1;
         private Vector2 _dragStart;
         private bool _dragged;
@@ -35,33 +35,22 @@ namespace faketuna.spoitable_color_changer.editor
         private static GUIStyle s_columnLabelBold;
         private static GUIStyle s_rowLabel;
 
-        private static GUIStyle ColumnLabel => s_columnLabel ??= new GUIStyle(EditorStyles.label)
+        private static GUIStyle ColumnLabelStyle => s_columnLabel ??= new GUIStyle(EditorStyles.label)
         {
             alignment = TextAnchor.MiddleCenter,
             clipping = TextClipping.Clip,
         };
 
-        private static GUIStyle ColumnLabelBold => s_columnLabelBold ??= new GUIStyle(ColumnLabel)
+        private static GUIStyle ColumnLabelBoldStyle => s_columnLabelBold ??= new GUIStyle(ColumnLabelStyle)
         {
             fontStyle = FontStyle.Bold,
         };
 
-        private static GUIStyle RowLabel => s_rowLabel ??= new GUIStyle(EditorStyles.miniLabel)
+        private static GUIStyle RowLabelStyle => s_rowLabel ??= new GUIStyle(EditorStyles.miniLabel)
         {
             alignment = TextAnchor.MiddleLeft,
             wordWrap = true,
         };
-
-        /// <summary>表示の列 column に並べる候補の番号(目隠しなら並びを入れ替える)。</summary>
-        private int CandidateAt(int column)
-        {
-            if (blind && blindOrder != null && blindOrder.Length == count && column >= 0 && column < count)
-            {
-                return blindOrder[column];
-            }
-
-            return column;
-        }
 
         private void ReleaseCells()
         {
@@ -111,7 +100,8 @@ namespace faketuna.spoitable_color_changer.editor
             var id = GUIUtility.GetControlID(GridControlHint, FocusType.Passive, area);
             var lights = CompareLights.Enabled(_lights);
             var rows = Mathf.Max(1, lights.Count);
-            var cols = count;
+            var cols = _offsets.Length;
+            if (cols == 0) return;
             var cell = Mathf.Floor(Mathf.Min(
                 (area.width - RowHeaderWidth - Gap * (cols + 1)) / cols,
                 (area.height - ColumnLabelHeight - Gap * (rows + 1)) / rows));
@@ -191,16 +181,11 @@ namespace faketuna.spoitable_color_changer.editor
 
         private void DrawCells(List<CompareLight> lights, int rows, int cols, Func<int, int, Rect> cellRect)
         {
-            // 列の見出し(中心からの差)。目隠しで選ぶ前は隠す
             for (var c = 0; c < cols; c++)
             {
-                var candidate = CandidateAt(c);
                 var top = cellRect(0, c);
                 var labelRect = new Rect(top.x, top.y - Gap - ColumnLabelHeight, top.width, ColumnLabelHeight);
-                var hidden = blind && blindChosen < 0;
-                var text = hidden ? "?" : DiffLabel(candidate);
-                var bold = !hidden && (blind ? c == blindChosen : candidate == CenterIndex);
-                GUI.Label(labelRect, text, bold ? ColumnLabelBold : ColumnLabel);
+                GUI.Label(labelRect, ColumnLabel(c) ?? "", ColumnMarked(c) ? ColumnLabelBoldStyle : ColumnLabelStyle);
             }
 
             for (var r = 0; r < rows; r++)
@@ -211,7 +196,8 @@ namespace faketuna.spoitable_color_changer.editor
                 var swatch = new Rect(header.x + 2f, header.center.y - 6f, 12f, 12f);
                 EditorGUI.DrawRect(swatch, light.color);
                 EditorGUI.DrawRect(new Rect(swatch.x, swatch.yMax, swatch.width, 3f), light.ambient);
-                GUI.Label(new Rect(swatch.xMax + 4f, header.y, header.width - 18f, header.height), light.name, RowLabel);
+                GUI.Label(new Rect(swatch.xMax + 4f, header.y, header.width - 18f, header.height), light.name,
+                    RowLabelStyle);
 
                 for (var c = 0; c < cols; c++)
                 {
@@ -226,9 +212,7 @@ namespace faketuna.spoitable_color_changer.editor
                         GL.sRGBWrite = false;
                     }
 
-                    // 普段は中心の列を、目隠しの答え合わせでは選んだ列を枠で示す
-                    var mark = blind ? blindChosen >= 0 && c == blindChosen : CandidateAt(c) == CenterIndex;
-                    if (mark) DrawFrame(rect, SccGui.AccentColor, 2f);
+                    if (ColumnMarked(c)) DrawFrame(rect, SccGui.AccentColor, 2f);
                 }
             }
         }
@@ -239,14 +223,6 @@ namespace faketuna.spoitable_color_changer.editor
             EditorGUI.DrawRect(new Rect(r.x - width, r.yMax, r.width + width * 2f, width), color);
             EditorGUI.DrawRect(new Rect(r.x - width, r.y, width, r.height), color);
             EditorGUI.DrawRect(new Rect(r.xMax, r.y, width, r.height), color);
-        }
-
-        /// <summary>候補の、中心からの差の表示。中心なら「中心」。</summary>
-        private string DiffLabel(int candidate)
-        {
-            if (candidate < 0 || candidate >= _offsets.Length || CenterIndex >= _offsets.Length) return "";
-            var diff = CompareVariation.Component(_offsets[candidate] - _offsets[CenterIndex], axis);
-            return CompareVariation.Label(axis, diff) ?? "中心";
         }
 
         private void HandleGridInput(int id, Rect area, int rows, int cols, Func<int, int, Rect> cellRect, float cell)
@@ -317,7 +293,12 @@ namespace faketuna.spoitable_color_changer.editor
                 {
                     if (GUIUtility.hotControl != id) break;
                     GUIUtility.hotControl = 0;
-                    if (!_dragged && _dragButton == 0 && _downColumn >= 0) Click(_downColumn);
+                    if (!_dragged && _dragButton == 0 && _downColumn >= 0 && _downColumn < _offsets.Length)
+                    {
+                        OnCellClicked(_downColumn);
+                        Repaint();
+                    }
+
                     _dragButton = -1;
                     e.Use();
                     break;
@@ -349,169 +330,21 @@ namespace faketuna.spoitable_color_changer.editor
             }
         }
 
-        private void Click(int column)
+        // 続けて呼んでも同じ並びにならないよう、1 つを使い回す
+        private static readonly System.Random s_random = new System.Random();
+
+        /// <summary>0〜count-1 をばらばらに並べ替えた順番(目隠しの並び)。</summary>
+        protected static int[] Shuffled(int count)
         {
-            var candidate = CandidateAt(column);
-            if (!blind)
-            {
-                Adopt(candidate);
-                return;
-            }
-
-            if (blindChosen < 0)
-            {
-                // 答え合わせ: 差を見せて、選んだ向きを記録する
-                blindChosen = column;
-                var diff = candidate < _offsets.Length && CenterIndex < _offsets.Length
-                    ? CompareVariation.Component(_offsets[candidate] - _offsets[CenterIndex], axis)
-                    : 0f;
-                CompareBlindRecord.Add(axis, diff, CompareVariation.Epsilon(axis));
-                SetMessage("選んだのは「" + DiffLabel(candidate) + "」でした");
-                Repaint();
-                return;
-            }
-
-            // 答え合わせのあとにクリックした候補を採用して、次の組に進む
-            Adopt(candidate);
-            NewBlindRound();
-        }
-
-        // ------------------------------------------------------------------ 目隠し
-
-        /// <summary>目隠しの新しい組(候補の並びを入れ替え、差の表示を隠す)。</summary>
-        private void NewBlindRound()
-        {
-            blindChosen = -1;
-            blindOrder = null;
-            EnsureBlindOrder();
-            _cellsDirty = true;
-        }
-
-        private void EnsureBlindOrder()
-        {
-            if (!blind)
-            {
-                blindOrder = null;
-                blindChosen = -1;
-                return;
-            }
-
-            if (blindOrder != null && blindOrder.Length == count) return;
             var order = new int[count];
             for (var i = 0; i < count; i++) order[i] = i;
-            var random = new System.Random(Environment.TickCount);
             for (var i = count - 1; i > 0; i--)
             {
-                var j = random.Next(i + 1);
+                var j = s_random.Next(i + 1);
                 (order[i], order[j]) = (order[j], order[i]);
             }
 
-            blindOrder = order;
-            blindChosen = -1;
-            _cellsDirty = true;
-        }
-
-        private void DrawBlindBar()
-        {
-            using (new EditorGUILayout.HorizontalScope(SccGui.StatusBar))
-            {
-                if (blindChosen < 0)
-                {
-                    GUILayout.Label("目隠し: いちばん好きなものをクリックしてください(差は選んだあとに表示します)", SccGui.ToolbarLabel);
-                }
-                else
-                {
-                    GUILayout.Label("答え合わせ中: 採用するものをクリックすると次の組に進みます", SccGui.ToolbarLabel,
-                        GUILayout.ExpandWidth(false));
-                    if (GUILayout.Button(new GUIContent("採用せずに次へ", "今の中心のまま、並びを入れ替えてもう一度選ぶ"),
-                            EditorStyles.toolbarButton, GUILayout.ExpandWidth(false)))
-                    {
-                        NewBlindRound();
-                    }
-                }
-
-                GUILayout.FlexibleSpace();
-                GUILayout.Label(new GUIContent(CompareBlindRecord.Summary(axis), CompareBlindRecord.Tooltip()),
-                    SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
-                if (GUILayout.Button(new GUIContent("記録を消す", "目隠しで選んだ記録(傾向)を消す"), EditorStyles.toolbarButton,
-                        GUILayout.ExpandWidth(false)))
-                {
-                    CompareBlindRecord.Clear();
-                }
-            }
-        }
-    }
-
-    /// <summary>目隠しモードで選んだ向きの記録(要素ごとに、マイナス側・中心・プラス側を何回選んだか)。EditorPrefs に置く。</summary>
-    internal static class CompareBlindRecord
-    {
-        private const string PrefsKey = "faketuna.SpoitableColorChanger.Compare.BlindRecord";
-
-        [Serializable]
-        private sealed class Store
-        {
-            public int[] counts = new int[9]; // [要素 × 3 + (0: マイナス, 1: 中心, 2: プラス)]
-        }
-
-        private static Store s_store;
-
-        private static Store Data
-        {
-            get
-            {
-                if (s_store != null) return s_store;
-                try
-                {
-                    s_store = JsonUtility.FromJson<Store>(EditorPrefs.GetString(PrefsKey, "")) ?? new Store();
-                }
-                catch (Exception)
-                {
-                    s_store = new Store();
-                }
-
-                if (s_store.counts == null || s_store.counts.Length != 9) s_store.counts = new int[9];
-                return s_store;
-            }
-        }
-
-        public static void Add(CompareAxis axis, float diff, float epsilon)
-        {
-            var side = diff < -epsilon ? 0 : diff > epsilon ? 2 : 1;
-            Data.counts[(int)axis * 3 + side]++;
-            EditorPrefs.SetString(PrefsKey, JsonUtility.ToJson(Data));
-        }
-
-        public static void Clear()
-        {
-            s_store = new Store();
-            EditorPrefs.DeleteKey(PrefsKey);
-        }
-
-        public static string Summary(CompareAxis axis)
-        {
-            var c = Data.counts;
-            var i = (int)axis * 3;
-            var name = CompareVariation.AxisLabels[(int)axis];
-            var total = c[i] + c[i + 1] + c[i + 2];
-            if (total == 0) return $"記録({name}): まだありません";
-            return $"記録({name}): −側 {c[i]} 回・中心 {c[i + 1]} 回・+側 {c[i + 2]} 回 {Tendency(c[i], c[i + 1], c[i + 2])}";
-        }
-
-        public static string Tooltip()
-        {
-            var lines = new List<string>();
-            foreach (CompareAxis axis in Enum.GetValues(typeof(CompareAxis))) lines.Add(Summary(axis));
-            return string.Join("\n", lines);
-        }
-
-        /// <summary>選び方の傾向(5 回以上選んだら出す)。</summary>
-        private static string Tendency(int minus, int center, int plus)
-        {
-            if (minus + center + plus < 5) return "";
-            if (minus >= 3 && minus >= plus * 2) return "→ マイナス方向を選びがち";
-            if (plus >= 3 && plus >= minus * 2) return "→ プラス方向を選びがち";
-            if (center * 2 >= minus + center + plus) return "→ 今の色を選びがち";
-            return "→ 偏りは見られません";
+            return order;
         }
     }
 }
