@@ -58,12 +58,49 @@ namespace faketuna.spoitable_color_changer
         public List<ColorStop> stops = new List<ColorStop>();
     }
 
+    /// <summary>
+    /// マテリアルの設定の上書き 1 項目。シェーダーのプロパティ名ではなく、意味の名前(item)で持つ
+    /// (どのプロパティに当たるかはシェーダーごとの対応表で決める)。元のマテリアルは書き換えず、
+    /// プレビューとビルドで複製したマテリアルにだけ当てる。
+    /// </summary>
+    [Serializable]
+    public struct MaterialOverride
+    {
+        /// <summary>意味の名前(例: "main.color"、"shadow1.color")。</summary>
+        public string item;
+
+        /// <summary>false なら上書きしない(値は残しておき、入れ直すと戻る)。</summary>
+        public bool enabled;
+
+        /// <summary>
+        /// 値。色は RGBA(マテリアルのインスペクタと同じ値)、色調補正は (色相, 彩度, 明度, ガンマ)、
+        /// 数値とオン/オフは x、テクスチャは x = 0 で外す(外すだけで、別のテクスチャには差し替えない)。
+        /// </summary>
+        public Vector4 value;
+
+        public MaterialOverride(string item, Vector4 value, bool enabled = true)
+        {
+            this.item = item;
+            this.value = value;
+            this.enabled = enabled;
+        }
+    }
+
     /// <summary>使い回す配色(明るさのレンジとレイヤー)。</summary>
     [CreateAssetMenu(menuName = "faketuna/Spoitable Color Preset", fileName = "SpoitableColorPreset")]
     public class SpoitableColorPreset : ScriptableObject
     {
         public const int MinStops = 2;
         public const int MaxStops = 8;
+
+        /// <summary>今の形式の版。1 でマテリアルの上書きを足した。</summary>
+        public const int CurrentSchemaVersion = 1;
+
+        /// <summary>
+        /// 形式の版。この欄がない古いアセットは 0 になる(初期値を 0 にしているのはそのため)。
+        /// 上書きを書き込んだときに CurrentSchemaVersion に上げる。
+        /// </summary>
+        public int schemaVersion;
 
         public LuminanceRangeMode rangeMode = LuminanceRangeMode.Auto;
         [Range(0f, 1f)] public float blackPoint = 0f;
@@ -82,6 +119,12 @@ namespace faketuna.spoitable_color_changer
         [Range(-1f, 1f)] public float midtone = 0f;
 
         public List<ColorLayer> layers = new List<ColorLayer>();
+
+        /// <summary>
+        /// 対象のマテリアルの設定の上書き(影色・メインカラーなど)。このプリセットを使うコンポーネントが塗り替える
+        /// マテリアルすべてに当たる。空なら何もしない(古いプリセットはこれまでどおりの見た目のまま)。
+        /// </summary>
+        public List<MaterialOverride> materialOverrides = new List<MaterialOverride>();
 
         public static ColorLayer CreateDefaultLayer(string name)
         {

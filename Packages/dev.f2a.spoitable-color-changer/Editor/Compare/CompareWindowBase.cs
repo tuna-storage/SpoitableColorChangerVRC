@@ -453,7 +453,15 @@ namespace faketuna.spoitable_color_changer.editor
                 candidates[j] = map;
             }
 
-            _stage.SetCandidates(candidates);
+            // マテリアルの上書きは候補で変えず、今の設定のまま当てる(シーンのプレビューと同じ見た目にするため)
+            var overrides = new Dictionary<SpoitableColorChanger, MaterialOverridesConfig>();
+            for (var i = 0; i < snapshot.Components.Length; i++)
+            {
+                var component = snapshot.Components[i];
+                if (component != null) overrides[component] = snapshot.Presets[i]?.Overrides ?? MaterialOverridesConfig.Empty;
+            }
+
+            _stage.SetCandidates(candidates, overrides);
         }
 
         private void Frame()

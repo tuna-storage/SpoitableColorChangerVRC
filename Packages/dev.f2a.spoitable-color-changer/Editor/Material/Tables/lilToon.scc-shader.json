@@ -1,0 +1,31 @@
+{
+    "format": "dev.f2a.spoitable-color-changer/shader-table",
+    "version": 1,
+    "name": "lilToon",
+    "detectProperty": "_lilToonVersion",
+    "shaderNames": [ "lilToon", "Hidden/lilToon", "_lil/" ],
+    "items": [
+        { "item": "main.color", "property": "_Color", "type": "color", "rgbOnly": true, "neutral": [ 1, 1, 1, 1 ] },
+        { "item": "main.adjust", "property": "_MainTexHSVG", "type": "vector", "neutral": [ 0, 1, 1, 1 ] },
+        { "item": "main.gradation", "property": "_MainGradationStrength", "type": "float", "texture": "_MainGradationTex", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "main2nd.enabled", "property": "_UseMain2ndTex", "type": "toggle", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "main3rd.enabled", "property": "_UseMain3rdTex", "type": "toggle", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow.strength", "property": "_ShadowStrength", "type": "float", "enabledBy": "_UseShadow", "neutral": [ 1, 0, 0, 0 ] },
+        { "item": "shadow.mainStrength", "property": "_ShadowMainStrength", "type": "float", "enabledBy": "_UseShadow", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow1.color", "property": "_ShadowColor", "type": "color", "enabledBy": "_UseShadow", "neutral": [ 0.7846, 0.7846, 0.7846, 1 ] },
+        { "item": "shadow1.texture", "property": "_ShadowColorTex", "type": "texture", "enabledBy": "_UseShadow", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow2.color", "property": "_Shadow2ndColor", "type": "color", "enabledBy": "_UseShadow", "neutral": [ 0.6786, 0.6786, 0.6786, 1 ] },
+        { "item": "shadow2.texture", "property": "_Shadow2ndColorTex", "type": "texture", "enabledBy": "_UseShadow", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow3.color", "property": "_Shadow3rdColor", "type": "color", "enabledBy": "_UseShadow", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow3.texture", "property": "_Shadow3rdColorTex", "type": "texture", "enabledBy": "_UseShadow", "neutral": [ 0, 0, 0, 0 ] },
+        { "item": "shadow.borderColor", "property": "_ShadowBorderColor", "type": "color", "enabledBy": "_UseShadow", "neutral": [ 0.5414, 0.5414, 0.5414, 1 ] },
+        { "item": "emission", "property": "_EmissionColor", "type": "color", "enabledBy": "_UseEmission", "detectOnly": true },
+        { "item": "emission2nd", "property": "_Emission2ndColor", "type": "color", "enabledBy": "_UseEmission2nd", "detectOnly": true },
+        { "item": "rim", "property": "_RimColor", "type": "color", "enabledBy": "_UseRim", "detectOnly": true },
+        { "item": "rimShade", "property": "_RimShadeColor", "type": "color", "enabledBy": "_UseRimShade", "detectOnly": true },
+        { "item": "backlight", "property": "_BacklightColor", "type": "color", "enabledBy": "_UseBacklight", "detectOnly": true },
+        { "item": "matcap", "property": "_MatCapColor", "type": "color", "enabledBy": "_UseMatCap", "detectOnly": true },
+        { "item": "matcap2nd", "property": "_MatCap2ndColor", "type": "color", "enabledBy": "_UseMatCap2nd", "detectOnly": true },
+        { "item": "outline", "property": "_OutlineColor", "type": "color", "enabledBy": "_OutlineWidth", "texture": "_OutlineTex", "detectOnly": true }
+    ]
+}

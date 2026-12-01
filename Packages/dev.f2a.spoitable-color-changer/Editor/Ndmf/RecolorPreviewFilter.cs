@@ -20,6 +20,13 @@ namespace faketuna.spoitable_color_changer.editor
             initialState: true
         );
 
+        /// <summary>
+        /// 「素の状態」で表示する(明るさだけのテクスチャ + 中立の値にしたマテリアル)。素材の問題か色の設定の問題かを
+        /// 切り分けるための表示で、ビルドには関係しない。
+        /// </summary>
+        internal static readonly PublishedValue<bool> NeutralPreview =
+            new PublishedValue<bool>(false, "SpoitableColorChanger/NeutralPreview");
+
         public IEnumerable<TogglablePreviewNode> GetPreviewControlNodes()
         {
             yield return EnableNode;
@@ -120,18 +127,85 @@ namespace faketuna.spoitable_color_changer.editor
             public string Property;
             public Texture Source;          // 元のテクスチャ(前のジョブの出力なら null)
             public int SourceJob = -1;      // 同じスロット・プロパティに重ねる場合、前のジョブの番号
-            public Material BaseMaterial;   // 複製元のマテリアル
-            public int BaseMaterialCrc;     // 複製元のプロパティが変わったら複製し直すため
             public RecolorSettings Settings;
             public Texture Positions;       // モデル上のグラデーションマスクの位置マップ(要らなければ null)
             public Texture AcquiredFrom;    // Target を描いたときの入力
             public RenderTexture Target;    // SharedRenderCache から借りたもの
         }
 
+        /// <summary>
+        /// 複製するスロット 1 つ。テクスチャのジョブがあるか、マテリアルの上書きがあるスロットを複製する
+        /// (ビルドと同じ条件。上書きだけのスロットも複製しないと、プレビューとビルドの見た目が食い違う)。
+        /// </summary>
+        private sealed class SlotPlan
+        {
+            public int Slot;
+            public Material BaseMaterial;   // 複製元のマテリアル
+            public int BaseMaterialCrc;     // 複製元のプロパティが変わったら複製し直すため
+            public readonly List<MaterialOverridesConfig> Overrides = new List<MaterialOverridesConfig>(); // 重ねる順
+
+            public bool SameAs(SlotPlan other)
+            {
+                return other != null && Slot == other.Slot && BaseMaterial == other.BaseMaterial &&
+                       BaseMaterialCrc == other.BaseMaterialCrc && Overrides.SequenceEqual(other.Overrides);
+            }
+        }
+
+        private sealed class Plan
+        {
+            public readonly List<Job> Jobs = new List<Job>();
+            public readonly List<SlotPlan> Slots = new List<SlotPlan>();
+
+            public SlotPlan SlotOf(int slot)
+            {
+                return Slots.Find(s => s.Slot == slot);
+            }
+        }
+
+        /// <summary>「素の状態」のテクスチャ: 元の明るさ(OKLab の L)をそのまま灰色にする設定。</summary>
+        private static RecolorSettings s_neutralSettings;
+
+        private static RecolorSettings NeutralSettings
+        {
+            get
+            {
+                if (s_neutralSettings != null) return s_neutralSettings;
+                var preset = ScriptableObject.CreateInstance<SpoitableColorPreset>();
+                try
+                {
+                    preset.rangeMode = LuminanceRangeMode.Manual;
+                    preset.blackPoint = 0f;
+                    preset.whitePoint = 1f;
+                    preset.rangeCurve = LuminanceRangeCurve.Clip;
+                    preset.midtone = 0f;
+                    // バーは線形の色空間で補間されるので、灰色の OKLab の L(線形の値の 3 乗根)が元の L と同じに
+                    // なるよう、線形の値が t³ になる灰色を並べる
+                    var layer = new ColorLayer { name = "neutral" };
+                    var count = SpoitableColorPreset.MaxStops;
+                    for (var i = 0; i < count; i++)
+                    {
+                        var t = (float)i / (count - 1);
+                        var gray = Mathf.LinearToGammaSpace(t * t * t);
+                        layer.stops.Add(new ColorStop(t, new Color(gray, gray, gray, 1f)));
+                    }
+
+                    preset.layers.Add(layer);
+                    s_neutralSettings = RecolorSettings.Create(PresetConfig.Capture(preset), null);
+                }
+                finally
+                {
+                    Object.DestroyImmediate(preset);
+                }
+
+                return s_neutralSettings;
+            }
+        }
+
         private sealed class Node : IRenderFilterNode
         {
             private readonly ImmutableList<SpoitableColorChanger> _components;
             private readonly List<Job> _jobs = new List<Job>();
+            private List<SlotPlan> _slots = new List<SlotPlan>();
             private readonly Dictionary<int, Material> _replacements = new Dictionary<int, Material>();
             private readonly HashSet<Material> _ownMaterials = new HashSet<Material>();
 
@@ -142,14 +216,15 @@ namespace faketuna.spoitable_color_changer.editor
                 _components = components;
             }
 
-            /// <summary>現在の設定からジョブを組み立てる。ComputeContext への Observe もここで行う。</summary>
-            private List<Job> Plan(Renderer proxy, ComputeContext context)
+            /// <summary>現在の設定からジョブとスロットを組み立てる。ComputeContext への Observe もここで行う。</summary>
+            private Plan MakePlan(Renderer proxy, ComputeContext context)
             {
-                var jobs = new List<Job>();
+                var plan = new Plan();
                 var materials = proxy.sharedMaterials;
 
                 // マスクエディタで塗るたびに描き直す
                 context.Observe(PaintSession.Version);
+                var neutral = context.Observe(NeutralPreview);
 
                 foreach (var component in _components)
                 {
@@ -159,57 +234,81 @@ namespace faketuna.spoitable_color_changer.editor
                     if (config == null || !config.PreviewEnabled || config.Preset == null) continue;
 
                     var presetConfig = context.Observe(config.Preset, PresetConfig.Capture, PresetConfig.AreEqual);
-                    var settings = RecolorSettings.Create(presetConfig, config);
-                    if (settings == null || settings.IsNoop) continue;
+                    // 素の状態では、どのプリセットでも明るさだけの灰色と中立のマテリアルにする
+                    var settings = neutral ? NeutralSettings : RecolorSettings.Create(presetConfig, config);
+                    var recolor = settings != null && !settings.IsNoop;
+                    var overrides = neutral ? MaterialOverridesConfig.NeutralAll : presetConfig.Overrides;
+                    if (!recolor && overrides.IsEmpty) continue;
 
                     for (var slot = 0; slot < materials.Length; slot++)
                     {
-                        var baseMaterial = BaseMaterialFor(slot, materials, jobs);
+                        var baseMaterial = BaseMaterialFor(slot, materials, plan);
                         if (baseMaterial == null || !Targets(config, slot, baseMaterial)) continue;
 
                         // 元のマテリアルの変更(テクスチャの差し替えや色の変更など)にも追従する
                         var crc = context.Observe(baseMaterial, m => m.ComputeCRC());
+                        var jobsBefore = plan.Jobs.Count;
 
-                        foreach (var prop in config.TextureProperties)
+                        if (recolor) AddJobs(plan, component, config, settings, slot, baseMaterial, neutral);
+
+                        var slotPlan = plan.SlotOf(slot);
+                        if (slotPlan == null && (plan.Jobs.Count > jobsBefore || !overrides.IsEmpty))
                         {
-                            if (!baseMaterial.HasTexture(prop)) continue;
+                            slotPlan = new SlotPlan { Slot = slot, BaseMaterial = baseMaterial, BaseMaterialCrc = crc };
+                            plan.Slots.Add(slotPlan);
+                        }
 
-                            var previous = jobs.FindLastIndex(j => j.Slot == slot && j.Property == prop);
-                            var original = baseMaterial.GetTexture(prop);
-                            var source = previous >= 0 ? null : original;
-                            if (previous < 0 && source == null) continue;
-
-                            // 位置マップは元のテクスチャの UV の並びで求める(重ねがけでも同じ)。キャッシュされるので、
-                            // 塗るたびの Refresh でもメッシュの形を焼き直さない
-                            Texture positions = null;
-                            if (settings.NeedsPositions && original != null)
-                            {
-                                try
-                                {
-                                    positions = PositionMap.Get(component, original);
-                                }
-                                catch (System.Exception e)
-                                {
-                                    Debug.LogException(e);
-                                }
-                            }
-
-                            jobs.Add(new Job
-                            {
-                                Slot = slot,
-                                Property = prop,
-                                Source = source,
-                                SourceJob = previous,
-                                BaseMaterial = baseMaterial,
-                                BaseMaterialCrc = crc,
-                                Settings = settings,
-                                Positions = positions,
-                            });
+                        // 素の状態の中立化は 1 回で足りる
+                        if (slotPlan != null && !overrides.IsEmpty && !(neutral && slotPlan.Overrides.Count > 0))
+                        {
+                            slotPlan.Overrides.Add(overrides);
                         }
                     }
                 }
 
-                return jobs;
+                return plan;
+            }
+
+            private static void AddJobs(Plan plan, SpoitableColorChanger component, ComponentConfig config,
+                RecolorSettings settings, int slot, Material baseMaterial, bool neutral)
+            {
+                var jobs = plan.Jobs;
+                foreach (var prop in config.TextureProperties)
+                {
+                    if (!baseMaterial.HasTexture(prop)) continue;
+
+                    var previous = jobs.FindLastIndex(j => j.Slot == slot && j.Property == prop);
+                    // 素の状態では重ねがけせず、元のテクスチャの明るさを 1 回だけ灰色にする
+                    if (neutral && previous >= 0) continue;
+                    var original = baseMaterial.GetTexture(prop);
+                    var source = previous >= 0 ? null : original;
+                    if (previous < 0 && source == null) continue;
+
+                    // 位置マップは元のテクスチャの UV の並びで求める(重ねがけでも同じ)。キャッシュされるので、
+                    // 塗るたびの Refresh でもメッシュの形を焼き直さない
+                    Texture positions = null;
+                    if (settings.NeedsPositions && original != null)
+                    {
+                        try
+                        {
+                            positions = PositionMap.Get(component, original);
+                        }
+                        catch (System.Exception e)
+                        {
+                            Debug.LogException(e);
+                        }
+                    }
+
+                    jobs.Add(new Job
+                    {
+                        Slot = slot,
+                        Property = prop,
+                        Source = source,
+                        SourceJob = previous,
+                        Settings = settings,
+                        Positions = positions,
+                    });
+                }
             }
 
             private static bool Targets(ComponentConfig config, int slot, Material baseMaterial)
@@ -222,23 +321,16 @@ namespace faketuna.spoitable_color_changer.editor
                 return config.MaterialSlot < 0 || config.MaterialSlot == slot;
             }
 
-            private Material BaseMaterialFor(int slot, Material[] proxyMaterials, List<Job> jobs)
+            private Material BaseMaterialFor(int slot, Material[] proxyMaterials, Plan plan)
             {
-                foreach (var j in jobs)
-                {
-                    if (j.Slot == slot) return j.BaseMaterial;
-                }
+                var planned = plan.SlotOf(slot);
+                if (planned != null) return planned.BaseMaterial;
 
                 var material = proxyMaterials[slot];
                 // proxy に自分の複製が残っていた場合は、記録してある複製元を使う
                 if (material != null && _ownMaterials.Contains(material))
                 {
-                    foreach (var j in _jobs)
-                    {
-                        if (j.Slot == slot) return j.BaseMaterial;
-                    }
-
-                    return null;
+                    return _slots.Find(s => s.Slot == slot)?.BaseMaterial;
                 }
 
                 return material;
@@ -246,28 +338,32 @@ namespace faketuna.spoitable_color_changer.editor
 
             public void Build(Renderer proxy, ComputeContext context)
             {
-                var plan = Plan(proxy, context);
+                var plan = MakePlan(proxy, context);
 
-                foreach (var job in plan)
+                foreach (var slot in plan.Slots)
                 {
-                    if (!_replacements.TryGetValue(job.Slot, out var material))
+                    var material = new Material(slot.BaseMaterial)
                     {
-                        material = new Material(job.BaseMaterial)
-                        {
-                            name = job.BaseMaterial.name + " (Spoitable)",
-                            hideFlags = HideFlags.DontSave,
-                        };
-                        _replacements[job.Slot] = material;
-                        _ownMaterials.Add(material);
-                    }
+                        name = slot.BaseMaterial.name + " (Spoitable)",
+                        hideFlags = HideFlags.DontSave,
+                    };
+                    _replacements[slot.Slot] = material;
+                    _ownMaterials.Add(material);
+                }
 
+                foreach (var job in plan.Jobs)
+                {
                     var source = SourceOf(job, _jobs);
                     job.Target = SharedRenderCache.Acquire(source, job.Settings, job.Positions);
                     job.AcquiredFrom = source;
                     _jobs.Add(job);
-                    material.SetTexture(job.Property, job.Target);
+                    _replacements[job.Slot].SetTexture(job.Property, job.Target);
                 }
 
+                // ビルド・比較と同じ処理で当てる(重ねる順に。同じ項目は後のコンポーネントが勝つ)
+                foreach (var slot in plan.Slots) ShaderAdapters.ApplyOverrides(_replacements[slot.Slot], slot.Overrides);
+
+                _slots = plan.Slots;
                 WhatChanged = RenderAspects.Material | RenderAspects.Texture;
             }
 
@@ -286,7 +382,8 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 var (_, proxy) = proxyPairs.First();
-                var plan = Plan(proxy, context);
+                var plan = MakePlan(proxy, context);
+                // 複製元・上書きが変わったら作り直す(上書きを外したときに、元の値へ戻す手間を省く)
                 if (!SameStructure(plan))
                 {
                     return Task.FromResult<IRenderFilterNode>(null);
@@ -297,8 +394,8 @@ namespace faketuna.spoitable_color_changer.editor
                 {
                     var job = _jobs[i];
                     var source = SourceOf(job, _jobs); // 前のジョブはこのループで更新済み
-                    var settings = plan[i].Settings;
-                    var positions = plan[i].Positions;
+                    var settings = plan.Jobs[i].Settings;
+                    var positions = plan.Jobs[i].Positions;
                     if (job.Settings.Equals(settings) && ReferenceEquals(source, job.AcquiredFrom) &&
                         ReferenceEquals(positions, job.Positions))
                     {
@@ -322,20 +419,30 @@ namespace faketuna.spoitable_color_changer.editor
                     }
                 }
 
+                // テクスチャを差し替えたら、上書きを当て直す(上書きで外したテクスチャを戻さないよう、ビルドと同じく上書きを最後にする)
+                if (changed)
+                {
+                    foreach (var slot in _slots) ShaderAdapters.ApplyOverrides(_replacements[slot.Slot], slot.Overrides);
+                }
+
                 WhatChanged = changed ? RenderAspects.Texture : 0;
                 return Task.FromResult<IRenderFilterNode>(this);
             }
 
-            private bool SameStructure(List<Job> plan)
+            private bool SameStructure(Plan plan)
             {
-                if (plan.Count != _jobs.Count) return false;
-                for (var i = 0; i < plan.Count; i++)
+                if (plan.Jobs.Count != _jobs.Count || plan.Slots.Count != _slots.Count) return false;
+                for (var i = 0; i < plan.Slots.Count; i++)
                 {
-                    var a = plan[i];
+                    if (!plan.Slots[i].SameAs(_slots[i])) return false;
+                }
+
+                for (var i = 0; i < plan.Jobs.Count; i++)
+                {
+                    var a = plan.Jobs[i];
                     var b = _jobs[i];
                     if (a.Slot != b.Slot || a.Property != b.Property || a.Source != b.Source ||
-                        a.SourceJob != b.SourceJob || a.BaseMaterial != b.BaseMaterial ||
-                        a.BaseMaterialCrc != b.BaseMaterialCrc)
+                        a.SourceJob != b.SourceJob)
                     {
                         return false;
                     }
@@ -369,6 +476,7 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 _jobs.Clear();
+                _slots = new List<SlotPlan>();
                 _ownMaterials.Clear();
                 _replacements.Clear();
             }

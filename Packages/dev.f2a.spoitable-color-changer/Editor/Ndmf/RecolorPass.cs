@@ -71,13 +71,17 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 var config = ComponentConfig.Capture(component);
-                var settings = RecolorSettings.Create(PresetConfig.Capture(component.preset), config);
-                if (settings == null || settings.IsNoop || config.TextureProperties.Length == 0) continue;
+                var presetConfig = PresetConfig.Capture(component.preset);
+                var settings = RecolorSettings.Create(presetConfig, config);
+                // テクスチャを塗り替えるか。塗り替えなくても、マテリアルの上書きがあれば複製して当てる
+                var recolor = settings != null && !settings.IsNoop && config.TextureProperties.Length > 0;
+                var overrides = presetConfig.Overrides;
+                if (!recolor && overrides.IsEmpty) continue;
 
                 var targets = Targets(component, config, root, renderers, OriginalOf).ToList();
                 // 位置マップの元(どの Renderer のどのスロットがどのテクスチャを使っているか)は、マテリアルを
                 // 差し替える前に集める(差し替えたあとは複製になっていて見つからない)
-                var positionSources = settings.NeedsPositions ? CollectPositionSources(config, targets) : null;
+                var positionSources = recolor && settings.NeedsPositions ? CollectPositionSources(config, targets) : null;
                 var positionMaps = new Dictionary<Texture, RenderTexture>();
 
                 try
@@ -98,7 +102,13 @@ namespace faketuna.spoitable_color_changer.editor
                             clone = new Material(current) { name = OriginalOf(current).name };
                             ObjectRegistry.RegisterReplacedObject(current, clone);
                             originalOf[clone] = OriginalOf(current);
-                            ApplyTextures(clone, component, config, settings, baked, root, positionSources, positionMaps);
+                            if (recolor)
+                            {
+                                ApplyTextures(clone, component, config, settings, baked, root, positionSources, positionMaps);
+                            }
+
+                            // プレビュー・比較と同じ処理で当てる(lilToon の最適化より前に走るので、最適化は上書き後の値を見る)
+                            ApplyOverrides(clone, overrides, component);
                             derived[key] = clone;
                         }
 
@@ -245,6 +255,24 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 material.SetTexture(prop, result);
+            }
+        }
+
+        private static void ApplyOverrides(Material clone, MaterialOverridesConfig overrides, SpoitableColorChanger component)
+        {
+            if (overrides.IsEmpty) return;
+            var skipped = new List<string>();
+            if (!ShaderAdapters.ApplyOverrides(clone, overrides, skipped))
+            {
+                Debug.LogWarning(
+                    $"[SpoitableColorChanger] {component.name}: {clone.name} のシェーダー({clone.shader.name})はマテリアルの上書きに未対応なので、" +
+                    "テクスチャの塗り替えだけを行いました。", component);
+            }
+            else if (skipped.Count > 0)
+            {
+                Debug.LogWarning(
+                    $"[SpoitableColorChanger] {component.name}: {clone.name} のシェーダーにない項目は上書きしませんでした: " +
+                    string.Join("、", skipped.Select(MaterialItems.LabelOf)), component);
             }
         }
 

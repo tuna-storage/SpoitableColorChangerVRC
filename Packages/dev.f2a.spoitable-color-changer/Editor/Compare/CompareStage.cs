@@ -90,6 +90,10 @@ namespace faketuna.spoitable_color_changer.editor
 
         private readonly List<Item> _items = new List<Item>();
         private readonly List<Job> _jobs = new List<Job>();
+
+        // コンポーネントが当たるスロット(重ねる順)。テクスチャがなくても、マテリアルの上書きはここに当てる
+        private readonly List<(int item, int slot, SpoitableColorChanger component)> _slotComponents =
+            new List<(int, int, SpoitableColorChanger)>();
         private readonly Dictionary<TextureKey, RenderTexture> _textures = new Dictionary<TextureKey, RenderTexture>();
         private readonly HashSet<TextureKey> _usedTextures = new HashSet<TextureKey>();
         private readonly Dictionary<string, Material> _clones = new Dictionary<string, Material>();
@@ -431,6 +435,7 @@ namespace faketuna.spoitable_color_changer.editor
         public void Plan(IReadOnlyList<SpoitableColorChanger> components, IReadOnlyList<ComponentConfig> configs)
         {
             _jobs.Clear();
+            _slotComponents.Clear();
             _subBounds.Clear();
             for (var c = 0; c < components.Count; c++)
             {
@@ -445,6 +450,7 @@ namespace faketuna.spoitable_color_changer.editor
                 {
                     var material = _items[item].Materials[slot];
                     if (material == null) continue;
+                    _slotComponents.Add((item, slot, component));
                     foreach (var prop in config.TextureProperties)
                     {
                         if (!material.HasTexture(prop)) continue;
@@ -494,36 +500,58 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>
         /// 候補ごとのマテリアルを用意する。candidates[i] は i 番目の候補での、コンポーネントごとの設定
         /// (塗らないものは null か含めない)。候補で変わらないコンポーネントは、どの候補にも同じ設定を渡す
-        /// (同じ設定なら同じテクスチャを共有する)。変わらなかったテクスチャとマテリアルは使い回し、
-        /// 使わなくなったものは破棄する。
+        /// (同じ設定なら同じテクスチャを共有する)。overrides はコンポーネントごとのマテリアルの上書きで、
+        /// 候補では変えない(プレビュー・ビルドと同じく、複製したマテリアルに重ねる順で当てる)。
+        /// 変わらなかったテクスチャとマテリアルは使い回し、使わなくなったものは破棄する。
         /// </summary>
-        public void SetCandidates(IReadOnlyList<IReadOnlyDictionary<SpoitableColorChanger, RecolorSettings>> candidates)
+        public void SetCandidates(IReadOnlyList<IReadOnlyDictionary<SpoitableColorChanger, RecolorSettings>> candidates,
+            IReadOnlyDictionary<SpoitableColorChanger, MaterialOverridesConfig> overrides)
         {
             _usedTextures.Clear();
             _usedClones.Clear();
-            var groups = _jobs.GroupBy(j => (j.Item, j.Slot)).ToList();
+            var jobsBySlot = _jobs.GroupBy(j => (j.Item, j.Slot)).ToDictionary(g => g.Key, g => g.ToList());
+            var slots = jobsBySlot.Keys.ToList();
+            // テクスチャのないスロットでも、上書きがあれば複製する(プレビュー・ビルドと同じ条件)
+            var overridesBySlot = new Dictionary<(int, int), List<MaterialOverridesConfig>>();
+            foreach (var (item, slot, component) in _slotComponents)
+            {
+                if (overrides == null || !overrides.TryGetValue(component, out var o) || o == null || o.IsEmpty) continue;
+                if (!overridesBySlot.TryGetValue((item, slot), out var list))
+                {
+                    list = new List<MaterialOverridesConfig>();
+                    overridesBySlot[(item, slot)] = list;
+                    if (!jobsBySlot.ContainsKey((item, slot))) slots.Add((item, slot));
+                }
+
+                list.Add(o);
+            }
+
             var result = new Material[candidates.Count][][];
             for (var candidate = 0; candidate < candidates.Count; candidate++)
             {
                 var materials = new Material[_items.Count][];
-                foreach (var group in groups)
+                foreach (var key in slots)
                 {
                     var current = new Dictionary<string, Texture>();
-                    foreach (var job in group)
+                    if (jobsBySlot.TryGetValue(key, out var group))
                     {
-                        candidates[candidate].TryGetValue(job.Component, out var settings);
-                        if (settings == null || settings.IsNoop) continue;
+                        foreach (var job in group)
+                        {
+                            candidates[candidate].TryGetValue(job.Component, out var settings);
+                            if (settings == null || settings.IsNoop) continue;
 
-                        var source = current.TryGetValue(job.Property, out var previous) ? previous : job.Original;
-                        if (source == null) continue;
-                        current[job.Property] = TextureFor(source, settings, PositionsOf(job, settings));
+                            var source = current.TryGetValue(job.Property, out var previous) ? previous : job.Original;
+                            if (source == null) continue;
+                            current[job.Property] = TextureFor(source, settings, PositionsOf(job, settings));
+                        }
                     }
 
-                    if (current.Count == 0) continue;
-                    var (item, slot) = group.Key;
+                    overridesBySlot.TryGetValue(key, out var slotOverrides);
+                    if (current.Count == 0 && slotOverrides == null) continue;
+                    var (item, slot) = key;
                     var original = _items[item].Materials[slot];
                     materials[item] ??= (Material[])_items[item].Materials.Clone();
-                    materials[item][slot] = CloneFor(original, current);
+                    materials[item][slot] = CloneFor(original, current, slotOverrides);
                 }
 
                 result[candidate] = materials;
@@ -632,15 +660,19 @@ namespace faketuna.spoitable_color_changer.editor
             }
         }
 
-        private Material CloneFor(Material original, Dictionary<string, Texture> textures)
+        private Material CloneFor(Material original, Dictionary<string, Texture> textures,
+            List<MaterialOverridesConfig> overrides)
         {
+            // 上書きの値もキーに入れる(入れないと、上書きを変えても前の複製を使い回してしまう)
             var key = original.GetInstanceID() + "|" +
                       string.Join("|", textures.OrderBy(t => t.Key, StringComparer.Ordinal)
-                          .Select(t => t.Key + "=" + t.Value.GetInstanceID()));
+                          .Select(t => t.Key + "=" + t.Value.GetInstanceID())) +
+                      (overrides != null ? "|#" + string.Join("|#", overrides.Select(o => o.Key)) : "");
             _usedClones.Add(key);
             if (_clones.TryGetValue(key, out var clone) && clone != null) return clone;
             clone = new Material(original) { name = original.name + " (比較)", hideFlags = HideFlags.HideAndDontSave };
             foreach (var t in textures) clone.SetTexture(t.Key, t.Value);
+            if (overrides != null) ShaderAdapters.ApplyOverrides(clone, overrides);
             _clones[key] = clone;
             return clone;
         }
@@ -765,6 +797,7 @@ namespace faketuna.spoitable_color_changer.editor
 
             _items.Clear();
             _jobs.Clear();
+            _slotComponents.Clear();
             _candidateMaterials = null;
             if (_gray != null) Object.DestroyImmediate(_gray);
             _gray = null;

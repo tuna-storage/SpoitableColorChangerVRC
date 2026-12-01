@@ -135,8 +135,12 @@ namespace faketuna.spoitable_color_changer.editor
         public readonly float Midtone;
         public readonly LayerConfig[] Layers;
 
+        /// <summary>マテリアルの上書き(テクスチャの塗り替えとは別に、複製したマテリアルに当てる)。</summary>
+        public readonly MaterialOverridesConfig Overrides;
+
         private PresetConfig(SpoitableColorPreset p)
         {
+            Overrides = MaterialOverridesConfig.Capture(p.materialOverrides);
             RangeMode = p.rangeMode;
             BlackPoint = p.blackPoint;
             WhitePoint = p.whitePoint;
@@ -160,6 +164,7 @@ namespace faketuna.spoitable_color_changer.editor
             WhiteKnee = source.WhiteKnee;
             Midtone = source.Midtone;
             Layers = layers;
+            Overrides = source.Overrides;
         }
 
         public static PresetConfig Capture(SpoitableColorPreset p)
@@ -197,7 +202,8 @@ namespace faketuna.spoitable_color_changer.editor
                    && BlackKnee.Equals(other.BlackKnee)
                    && WhiteKnee.Equals(other.WhiteKnee)
                    && Midtone.Equals(other.Midtone)
-                   && Layers.SequenceEqual(other.Layers);
+                   && Layers.SequenceEqual(other.Layers)
+                   && Overrides.Equals(other.Overrides);
         }
 
         public override bool Equals(object obj)
@@ -208,7 +214,7 @@ namespace faketuna.spoitable_color_changer.editor
         public override int GetHashCode()
         {
             var h = HashCode.Combine((int)RangeMode, BlackPoint, WhitePoint, (int)RangeCurve, BlackKnee, WhiteKnee,
-                Midtone);
+                Midtone, Overrides.GetHashCode());
             foreach (var l in Layers) h = HashCode.Combine(h, l.GetHashCode());
             return h;
         }
