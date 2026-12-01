@@ -63,6 +63,40 @@ namespace faketuna.spoitable_color_changer.editor
             return s_editing && s_editSession == session;
         }
 
+        /// <summary>今の状態の番号(End が積んだ記録の番号。何も積んでいなければ 0)。</summary>
+        public static int AppliedVersion => s_applied;
+
+        /// <summary>
+        /// 番号 version の記録がいちばん新しく、今その状態にあるか(そのあとに編集も Undo もしていないか)。
+        /// </summary>
+        public static bool IsLatest(int version)
+        {
+            return !s_editing && version != 0 && s_applied == version && s_position == Records.Count &&
+                   Records.Count > 0 && Records[Records.Count - 1].Version == version;
+        }
+
+        /// <summary>
+        /// いちばん新しい記録(番号 version)の「あと」の状態を置き換えて、今の状態にする。Unity の Undo の印は増やさない
+        /// (Undo 1 回で、その記録の前に戻る)。描いた直後の線を、入り・抜きの値を変えて描き直すのに使う。
+        /// dataAfter は記録したマスクの新しい中身(新しい配列。マスクを変えない記録なら null)、selectionAfter は選択範囲。
+        /// </summary>
+        public static bool AmendLatest(int version, byte[] dataAfter, SelectionState selectionAfter)
+        {
+            if (!IsLatest(version)) return false;
+            var record = Records[Records.Count - 1];
+            if (dataAfter != null)
+            {
+                if (record.Session == null || record.Session.IsClosed ||
+                    record.Session.Data.Length != dataAfter.Length) return false;
+                record.Session.Restore(dataAfter);
+                record.DataAfter = dataAfter;
+            }
+
+            if (!ReferenceEquals(MaskSelection.Current.Data, selectionAfter.Data)) MaskSelection.Set(selectionAfter);
+            record.SelectionAfter = selectionAfter;
+            return true;
+        }
+
         /// <summary>
         /// 編集の直前に呼ぶ。マスクを書き換えるなら session を、選択範囲だけなら session は null でよい。
         /// 終わったら必ず End か Cancel を呼ぶ。

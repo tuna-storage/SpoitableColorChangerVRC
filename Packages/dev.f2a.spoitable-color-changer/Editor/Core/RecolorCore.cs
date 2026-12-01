@@ -29,11 +29,13 @@ namespace faketuna.spoitable_color_changer.editor
         private static readonly int MaskTexId = Shader.PropertyToID("_MaskTex");
         private static readonly int LutParamsId = Shader.PropertyToID("_LutParams");
         private static readonly int RangeId = Shader.PropertyToID("_Range");
+        private static readonly int RangeCurveId = Shader.PropertyToID("_RangeCurve");
         private static readonly int MaskWeightsId = Shader.PropertyToID("_MaskWeights");
         private static readonly int MaskParamsId = Shader.PropertyToID("_MaskParams");
         private static readonly int SourceIsLinearDataId = Shader.PropertyToID("_SourceIsLinearData");
         private static readonly int PaintTexId = Shader.PropertyToID("_PaintTex");
         private static readonly int PaintParamsId = Shader.PropertyToID("_PaintParams");
+        private static readonly int LayerColorParamsId = Shader.PropertyToID("_LayerColorParams");
         private static readonly int OverlayColorId = Shader.PropertyToID("_OverlayColor");
         private static readonly int OverlayParamsId = Shader.PropertyToID("_OverlayParams");
         private static readonly int SelectionTexId = Shader.PropertyToID("_SelectionTex");
@@ -48,6 +50,7 @@ namespace faketuna.spoitable_color_changer.editor
         private static readonly int PathLineVId = Shader.PropertyToID("_PathLineV");
         private static readonly int PathRegionTexId = Shader.PropertyToID("_PathRegionTex");
         private static readonly int PathRegionParamsId = Shader.PropertyToID("_PathRegionParams");
+        private static readonly int StrandTexId = Shader.PropertyToID("_StrandTex");
 
         // SetVectorArray は最初に渡した長さで固定されるので、いつも上限の数で渡す
         private static readonly Vector4[] GradPoints = new Vector4[GradientMask.MaxPoints];
@@ -55,6 +58,7 @@ namespace faketuna.spoitable_color_changer.editor
         private static readonly float[] PathLineV = new float[ColorPath.MaxLines];
         private static bool s_warnedNoPositions;
         private static bool s_warnedNoPathPositions;
+        private static bool s_warnedNoStrands;
 
         private static Material s_material;
 
@@ -174,12 +178,14 @@ namespace faketuna.spoitable_color_changer.editor
 
                 mat.SetTexture(LutTexId, lut);
                 mat.SetVector(RangeId, new Vector4(range.x, 1f / (range.y - range.x), 0f, 0f));
+                mat.SetVector(RangeCurveId, LuminanceCurve.Params(settings, range));
 
                 for (var i = 0; i < layers.Length; i++)
                 {
                     var layer = layers[i];
                     mat.SetTexture(PrevTexId, a);
                     mat.SetVector(LutParamsId, new Vector4(GradientLut.RowV(layerRows[i], rows.Count), GradientLut.Width, 0f, 0f));
+                    mat.SetVector(LayerColorParamsId, new Vector4(layer.Saturation, 0f, 0f, 0f));
 
                     if (layer.Mask != null)
                     {
@@ -223,6 +229,7 @@ namespace faketuna.spoitable_color_changer.editor
                 mat.SetTexture(LutTexId, null);
                 mat.SetTexture(PosTexId, null);
                 mat.SetTexture(PathRegionTexId, null);
+                mat.SetTexture(StrandTexId, null);
                 RenderTexture.ReleaseTemporary(a);
                 RenderTexture.ReleaseTemporary(b);
                 Object.DestroyImmediate(lut);
@@ -245,6 +252,24 @@ namespace faketuna.spoitable_color_changer.editor
                 mode = 0;
             }
 
+            // 毛束の根元→毛先は、位置マップと同じ形で描いた毛束マップを使う
+            Texture strands = null;
+            if (mode == (int)GradientMaskMode.ModelStrand)
+            {
+                strands = PositionMap.StrandsOf(positions);
+                if (strands == null)
+                {
+                    if (!s_warnedNoStrands)
+                    {
+                        Debug.LogWarning("[SpoitableColorChanger] 毛束の根元→毛先を求められなかったので、このグラデーションマスクは使わずに描きます。");
+                        s_warnedNoStrands = true;
+                    }
+
+                    mode = 0;
+                }
+            }
+
+            mat.SetTexture(StrandTexId, strands != null ? strands : Texture2D.blackTexture);
             mat.SetVector(GradParamsId, new Vector4(mode, g.Invert ? 1f : 0f, g.Smooth ? 1f : 0f, g.Sharpness));
             mat.SetVector(GradAId, g.Start);
             mat.SetVector(GradBId, g.End);
@@ -262,8 +287,9 @@ namespace faketuna.spoitable_color_changer.editor
         }
 
         /// <summary>
-        /// LUT の行を並べる。レイヤーごとに 1 行(レイヤーのストップ)と、Relative で点とストップの数が合う線ごとに 1 行
-        /// (その線の点の比の位置にストップを置き直したもの)。lineRows[レイヤー][線] は線の行(なければ -1)。
+        /// LUT の行を並べる。レイヤーごとに 1 行(レイヤーのストップ)と、線ごとの行が要る線に 1 行ずつ
+        /// (その線だけの色を使う線と、Relative で点とストップの数が合う線。Relative なら点の比の位置にストップを置き直したもの)。
+        /// lineRows[レイヤー][線] は線の行(なければ -1 で、レイヤーの行を使う)。
         /// </summary>
         private static List<(float position, Color color)[]> LutRows(LayerSettings[] layers, Vector2 size,
             Texture positions, out int[] layerRows, out int[][] lineRows)
@@ -277,7 +303,7 @@ namespace faketuna.spoitable_color_changer.editor
                 layerRows[i] = rows.Count;
                 rows.Add(layer.Stops);
                 var p = layer.Path;
-                if (!PathUsable(p, positions) || !p.IsRelative) continue;
+                if (!PathUsable(p, positions)) continue;
                 lineRows[i] = Enumerable.Repeat(-1, ColorPath.MaxLines).ToArray();
                 for (var line = 0; line < p.Lines.Length && line < ColorPath.MaxLines; line++)
                 {
@@ -353,6 +379,7 @@ namespace faketuna.spoitable_color_changer.editor
             SetGradient(mat, gradient, source, positions);
             Graphics.Blit(source, dest, mat, PassGradient);
             mat.SetTexture(PosTexId, null);
+            mat.SetTexture(StrandTexId, null);
             RenderTexture.active = previousActive;
         }
 

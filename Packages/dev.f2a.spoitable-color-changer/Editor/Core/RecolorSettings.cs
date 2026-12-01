@@ -129,6 +129,10 @@ namespace faketuna.spoitable_color_changer.editor
         public readonly LuminanceRangeMode RangeMode;
         public readonly float BlackPoint;
         public readonly float WhitePoint;
+        public readonly LuminanceRangeCurve RangeCurve;
+        public readonly float BlackKnee;
+        public readonly float WhiteKnee;
+        public readonly float Midtone;
         public readonly LayerConfig[] Layers;
 
         private PresetConfig(SpoitableColorPreset p)
@@ -136,6 +140,10 @@ namespace faketuna.spoitable_color_changer.editor
             RangeMode = p.rangeMode;
             BlackPoint = p.blackPoint;
             WhitePoint = p.whitePoint;
+            RangeCurve = p.rangeCurve;
+            BlackKnee = Mathf.Clamp(p.blackKnee, 0f, LuminanceCurve.MaxKnee);
+            WhiteKnee = Mathf.Clamp(p.whiteKnee, 0f, LuminanceCurve.MaxKnee);
+            Midtone = Mathf.Clamp(p.midtone, -1f, 1f);
             Layers = (p.layers ?? new List<ColorLayer>())
                 .Where(l => l != null)
                 .Select(l => new LayerConfig(l))
@@ -154,6 +162,10 @@ namespace faketuna.spoitable_color_changer.editor
             return RangeMode == other.RangeMode
                    && BlackPoint.Equals(other.BlackPoint)
                    && WhitePoint.Equals(other.WhitePoint)
+                   && RangeCurve == other.RangeCurve
+                   && BlackKnee.Equals(other.BlackKnee)
+                   && WhiteKnee.Equals(other.WhiteKnee)
+                   && Midtone.Equals(other.Midtone)
                    && Layers.SequenceEqual(other.Layers);
         }
 
@@ -164,7 +176,8 @@ namespace faketuna.spoitable_color_changer.editor
 
         public override int GetHashCode()
         {
-            var h = HashCode.Combine((int)RangeMode, BlackPoint, WhitePoint);
+            var h = HashCode.Combine((int)RangeMode, BlackPoint, WhitePoint, (int)RangeCurve, BlackKnee, WhiteKnee,
+                Midtone);
             foreach (var l in Layers) h = HashCode.Combine(h, l.GetHashCode());
             return h;
         }
@@ -180,6 +193,7 @@ namespace faketuna.spoitable_color_changer.editor
         public readonly string Name;
         public readonly bool Visible;
         public readonly float Opacity;
+        public readonly float Saturation;
         public readonly (float position, Color color)[] Stops;
 
         public LayerConfig(ColorLayer l)
@@ -187,6 +201,7 @@ namespace faketuna.spoitable_color_changer.editor
             Name = l.name ?? "";
             Visible = l.visible;
             Opacity = Mathf.Clamp01(l.opacity);
+            Saturation = Mathf.Clamp(l.saturation, -1f, 1f);
             Stops = (l.stops ?? new List<ColorStop>())
                 .Select(s => (Mathf.Clamp01(s.position), s.color))
                 .ToArray();
@@ -196,7 +211,7 @@ namespace faketuna.spoitable_color_changer.editor
         {
             if (other is null) return false;
             return Name == other.Name && Visible == other.Visible && Opacity.Equals(other.Opacity) &&
-                   Stops.SequenceEqual(other.Stops);
+                   Saturation.Equals(other.Saturation) && Stops.SequenceEqual(other.Stops);
         }
 
         public override bool Equals(object obj)
@@ -206,7 +221,7 @@ namespace faketuna.spoitable_color_changer.editor
 
         public override int GetHashCode()
         {
-            var h = HashCode.Combine(Name, Visible, Opacity);
+            var h = HashCode.Combine(Name, Visible, Opacity, Saturation);
             foreach (var s in Stops) h = HashCode.Combine(h, s.position, s.color);
             return h;
         }
@@ -218,6 +233,10 @@ namespace faketuna.spoitable_color_changer.editor
         public readonly LuminanceRangeMode RangeMode;
         public readonly float BlackPoint;
         public readonly float WhitePoint;
+        public readonly LuminanceRangeCurve RangeCurve;
+        public readonly float BlackKnee;
+        public readonly float WhiteKnee;
+        public readonly float Midtone;
         public readonly LayerSettings[] Layers;
 
         public bool IsNoop => Layers.Length == 0;
@@ -230,6 +249,10 @@ namespace faketuna.spoitable_color_changer.editor
             RangeMode = preset.RangeMode;
             BlackPoint = preset.BlackPoint;
             WhitePoint = preset.WhitePoint;
+            RangeCurve = preset.RangeCurve;
+            BlackKnee = preset.BlackKnee;
+            WhiteKnee = preset.WhiteKnee;
+            Midtone = preset.Midtone;
             Layers = preset.Layers
                 .Where(l => l.Visible && l.Opacity > 0f && l.Stops.Length > 0)
                 .Select(l =>
@@ -239,7 +262,7 @@ namespace faketuna.spoitable_color_changer.editor
                     Texture paint = null;
                     var paintVersion = 0;
                     if (mask?.PaintMask != null) paint = PaintSession.Resolve(mask.PaintMask, out paintVersion);
-                    return new LayerSettings(l.Stops, l.Opacity, mask?.Texture, mask?.Channel ?? MaskChannel.Gray,
+                    return new LayerSettings(l.Stops, l.Opacity, l.Saturation, mask?.Texture, mask?.Channel ?? MaskChannel.Gray,
                         mask?.Invert ?? false, paint, paintVersion, mask?.Gradient ?? GradientMaskConfig.None,
                         mask?.Path ?? ColorPathConfig.None);
                 })
@@ -258,6 +281,10 @@ namespace faketuna.spoitable_color_changer.editor
             return RangeMode == other.RangeMode
                    && BlackPoint.Equals(other.BlackPoint)
                    && WhitePoint.Equals(other.WhitePoint)
+                   && RangeCurve == other.RangeCurve
+                   && BlackKnee.Equals(other.BlackKnee)
+                   && WhiteKnee.Equals(other.WhiteKnee)
+                   && Midtone.Equals(other.Midtone)
                    && Layers.SequenceEqual(other.Layers);
         }
 
@@ -268,7 +295,8 @@ namespace faketuna.spoitable_color_changer.editor
 
         public override int GetHashCode()
         {
-            var h = HashCode.Combine((int)RangeMode, BlackPoint, WhitePoint);
+            var h = HashCode.Combine((int)RangeMode, BlackPoint, WhitePoint, (int)RangeCurve, BlackKnee, WhiteKnee,
+                Midtone);
             foreach (var l in Layers) h = HashCode.Combine(h, l.GetHashCode());
             return h;
         }
@@ -278,6 +306,10 @@ namespace faketuna.spoitable_color_changer.editor
     {
         public readonly (float position, Color color)[] Stops;
         public readonly float Opacity;
+
+        /// <summary>バーの色の彩度の調整(-1〜1、0 でそのまま)。</summary>
+        public readonly float Saturation;
+
         public readonly Texture2D Mask;
         public readonly MaskChannel Channel;
         public readonly bool Invert;
@@ -288,7 +320,7 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>色の経路。有効なら明るさの代わりに経路上の位置でバーの色を当てる。</summary>
         public readonly ColorPathConfig Path;
 
-        public LayerSettings((float position, Color color)[] stops, float opacity, Texture2D mask,
+        public LayerSettings((float position, Color color)[] stops, float opacity, float saturation, Texture2D mask,
             MaskChannel channel, bool invert, Texture paintMask, int paintVersion, GradientMaskConfig gradient,
             ColorPathConfig path)
         {
@@ -296,6 +328,7 @@ namespace faketuna.spoitable_color_changer.editor
             Path = path ?? ColorPathConfig.None;
             Stops = stops;
             Opacity = opacity;
+            Saturation = saturation;
             Mask = mask;
             Channel = channel;
             Invert = invert;
@@ -306,7 +339,8 @@ namespace faketuna.spoitable_color_changer.editor
         public bool Equals(LayerSettings other)
         {
             if (other is null) return false;
-            return Stops.SequenceEqual(other.Stops) && Opacity.Equals(other.Opacity) && Mask == other.Mask &&
+            return Stops.SequenceEqual(other.Stops) && Opacity.Equals(other.Opacity) &&
+                   Saturation.Equals(other.Saturation) && Mask == other.Mask &&
                    Channel == other.Channel && Invert == other.Invert && PaintMask == other.PaintMask &&
                    PaintVersion == other.PaintVersion && Gradient.Equals(other.Gradient) && Path.Equals(other.Path);
         }
@@ -318,7 +352,8 @@ namespace faketuna.spoitable_color_changer.editor
 
         public override int GetHashCode()
         {
-            var h = HashCode.Combine(Opacity, Mask, (int)Channel, Invert, PaintMask, PaintVersion, Gradient, Path);
+            var h = HashCode.Combine(Opacity, Saturation, Mask, (int)Channel, Invert, PaintMask, PaintVersion, Gradient);
+            h = HashCode.Combine(h, Path);
             foreach (var s in Stops) h = HashCode.Combine(h, s.position, s.color);
             return h;
         }

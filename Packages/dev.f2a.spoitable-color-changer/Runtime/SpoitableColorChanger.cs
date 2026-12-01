@@ -45,6 +45,11 @@ namespace faketuna.spoitable_color_changer
 
         /// <summary>モデル上の点ごとの値を補間する。</summary>
         ModelPoints = 5,
+
+        /// <summary>
+        /// 毛束ごとの根元(0)→毛先(1)。髪のボーンの鎖に沿った位置から求め、鎖のない部分は UV の島ごとに高さ(上ほど根元)で求める。
+        /// </summary>
+        ModelStrand = 6,
     }
 
     /// <summary>グラデーションマスクの点。</summary>
@@ -141,6 +146,15 @@ namespace faketuna.spoitable_color_changer
     public class ColorPathLine
     {
         public List<ColorPathPoint> points = new List<ColorPathPoint>();
+
+        /// <summary>この経路だけの色(stops)を使う。false ならレイヤーのバーの色。</summary>
+        public bool ownColors;
+
+        /// <summary>
+        /// この経路だけの色。ownColors のときに使う(切っても残しておき、入れ直すと戻る)。
+        /// Relative Grade では点と同じ数にそろえ、位置の小さい順に点 A, B, C… の色になる。
+        /// </summary>
+        public List<ColorStop> stops = new List<ColorStop>();
     }
 
     /// <summary>

@@ -600,13 +600,15 @@ namespace faketuna.spoitable_color_changer.editor
                     Buffer.BlockCopy(session.Data, 0, _strokeBase, 0, length);
                     Array.Clear(_strokeAlpha, 0, length);
                     _strokeTarget = BrushTarget();
+                    var clip = MaskSelection.For(session.Width, session.Height);
                     if (MaskOps.Stamp(session.Data, _strokeBase, _strokeAlpha, session.Width, session.Height, pixel,
-                            brushRadius, CurrentHardness(), brushStrength, _strokeTarget,
-                            MaskSelection.For(session.Width, session.Height)))
+                            brushRadius, CurrentHardness(), brushStrength, _strokeTarget, clip))
                     {
                         session.Changed();
                     }
 
+                    BeginTaperStroke(session, source, false, _strokeTarget, brushStrength, clip, session.Snapshot);
+                    _taperStroke.Add(pixel, false);
                     _strokeSession = session;
                     _lastPixel = pixel;
                     _toolDragging = true;
@@ -673,6 +675,7 @@ namespace faketuna.spoitable_color_changer.editor
                     var working = PrepareSelection(session, subtract ? OpSubtract : OpAdd);
                     if (working == null) break;
                     MaskHistory.Begin(null);
+                    var before = MaskSelection.For(session.Width, session.Height); // 描く前の選択範囲(書き換えない配列)
                     MaskSelection.Set(working, session.Width, session.Height);
                     EnsureStrokeBuffers(working.Length);
                     Buffer.BlockCopy(working, 0, _strokeBase, 0, working.Length);
@@ -685,6 +688,8 @@ namespace faketuna.spoitable_color_changer.editor
                         MaskSelection.Changed();
                     }
 
+                    BeginTaperStroke(session, source, true, _strokeTarget, 1f, null, before);
+                    _taperStroke.Add(pixel, false);
                     _lastPixel = pixel;
                     _toolDragging = true;
                     break;
@@ -748,6 +753,7 @@ namespace faketuna.spoitable_color_changer.editor
                         session.Changed();
                     }
 
+                    _taperStroke?.Add(pixel, true);
                     _lastPixel = pixel;
                     break;
                 }
@@ -764,6 +770,7 @@ namespace faketuna.spoitable_color_changer.editor
                         MaskSelection.Changed();
                     }
 
+                    _taperStroke?.Add(pixel, true);
                     _lastPixel = pixel;
                     break;
                 }
@@ -822,16 +829,23 @@ namespace faketuna.spoitable_color_changer.editor
         private void FinishStroke(PaintSession session)
         {
             _strokeSession = null;
-            if (session == null) return;
+            if (session == null)
+            {
+                _taperStroke = null;
+                return;
+            }
+
+            // 離したところで入り・抜きを付けて描き直す(ストロークと同じ 1 回の Undo に入る)
+            ApplyTaperOnFinish();
             if (tool == Tool.SelectBrush)
             {
                 var selection = MaskSelection.Current.Data;
                 if (selection != null && MaskOps.IsEmpty(selection)) MaskSelection.Clear();
-                MaskHistory.End(_strokeTarget == 0 ? "選択範囲をなぞって削る" : "選択範囲をなぞって足す");
+                KeepLastTaperStroke(MaskHistory.End(_strokeTarget == 0 ? "選択範囲をなぞって削る" : "選択範囲をなぞって足す"));
                 return;
             }
 
-            MaskHistory.End(_strokeTarget == 0 ? "マスクを消す" : "マスクを塗る");
+            KeepLastTaperStroke(MaskHistory.End(_strokeTarget == 0 ? "マスクを消す" : "マスクを塗る"));
         }
 
         /// <summary>

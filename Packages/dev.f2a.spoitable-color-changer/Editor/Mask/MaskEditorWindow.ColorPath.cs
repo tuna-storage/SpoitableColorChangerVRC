@@ -147,16 +147,17 @@ namespace faketuna.spoitable_color_changer.editor
         }
 
         /// <summary>
-        /// Relative のストップと対応させる線: 今の線(点が 2 個以上なら)、なければ点が 2 個以上ある最初の線。なければ -1。
+        /// Relative でレイヤーのストップと対応させる線: 今の線(点が 2 個以上なら)、なければ点が 2 個以上ある最初の線。
+        /// その線だけの色を使う線は、レイヤーのストップと関係ないので選ばない。なければ -1。
         /// </summary>
         private int ReferenceLine(SerializedProperty path)
         {
             if (path == null) return -1;
             var current = CurrentLine(path);
-            if (PointCount(path, current) >= 2) return current;
+            if (PointCount(path, current) >= 2 && !LineOwnColors(path, current)) return current;
             for (var i = 0; i < LineCount(path); i++)
             {
-                if (PointCount(path, i) >= 2) return i;
+                if (PointCount(path, i) >= 2 && !LineOwnColors(path, i)) return i;
             }
 
             return -1;
@@ -187,6 +188,133 @@ namespace faketuna.spoitable_color_changer.editor
             return layer?.stops == null
                 ? Array.Empty<(float, Color)>()
                 : layer.stops.Select(s => (Mathf.Clamp01(s.position), s.color)).ToArray();
+        }
+
+        // ------------------------------------------------------------------ 経路ごとの色
+
+        private static SerializedProperty LineProperty(SerializedProperty path, int line)
+        {
+            return PathLines(path).ArrayElement(line);
+        }
+
+        private static SerializedProperty LineOwnStops(SerializedProperty path, int line)
+        {
+            return LineProperty(path, line).FindPropertyRelative(nameof(ColorPathLine.stops));
+        }
+
+        /// <summary>線 line がその線だけの色を使う(ColorPathConfig.HasOwnColors と同じ条件)。</summary>
+        private static bool LineOwnColors(SerializedProperty path, int line)
+        {
+            if (path == null || line < 0 || line >= LineCount(path)) return false;
+            return LineProperty(path, line).FindPropertyRelative(nameof(ColorPathLine.ownColors)).boolValue &&
+                   LineOwnStops(path, line).arraySize >= SpoitableColorPreset.MinStops;
+        }
+
+        /// <summary>線 line の色のストップ(その線だけの色ならそれ、なければ今のレイヤーのもの)。</summary>
+        private (float position, Color color)[] LineStopsOf(SerializedProperty path, int line)
+        {
+            if (!LineOwnColors(path, line)) return StopsOf(CurrentColorLayer(layerName));
+            var stops = LineOwnStops(path, line);
+            var count = Mathf.Min(stops.arraySize, SpoitableColorPreset.MaxStops);
+            var result = new (float position, Color color)[count];
+            for (var k = 0; k < count; k++)
+            {
+                var stop = stops.ArrayElement(k);
+                result[k] = (Mathf.Clamp01(stop.FindPropertyRelative(nameof(ColorStop.position)).floatValue),
+                    stop.FindPropertyRelative(nameof(ColorStop.color)).colorValue);
+            }
+
+            return result;
+        }
+
+        private static void WriteOwnStops(SerializedProperty path, int line, IReadOnlyList<Color> colors,
+            IReadOnlyList<float> positions)
+        {
+            var stops = LineOwnStops(path, line);
+            // 配列を伸ばすと末尾が複製されるが、すべて書き直すので問題ない
+            stops.arraySize = colors.Count;
+            for (var k = 0; k < colors.Count; k++)
+            {
+                var stop = stops.ArrayElement(k);
+                stop.FindPropertyRelative(nameof(ColorStop.position)).floatValue = Mathf.Clamp01(positions[k]);
+                var c = colors[k];
+                stop.FindPropertyRelative(nameof(ColorStop.color)).colorValue = new Color(c.r, c.g, c.b, 1f);
+            }
+        }
+
+        /// <summary>
+        /// 線 line の色のストップを、colors(位置の順)と positions で作り直す。その線だけの色(own)ならコンポーネント側に書いて
+        /// null を返し、レイヤーの色ならプリセットの SerializedObject を返す(どちらも ApplyPathChange で確定する)。
+        /// </summary>
+        private SerializedObject RebuildLineStops(SerializedProperty path, int line, bool own, IReadOnlyList<Color> colors,
+            IReadOnlyList<float> positions)
+        {
+            if (!own) return RebuildStops(colors, positions);
+            WriteOwnStops(path, line, colors, positions);
+            return null;
+        }
+
+        /// <summary>
+        /// Relative で、その線だけの色を使う線のストップの数を点の数にそろえる(点の位置の色で作り直す)。
+        /// 点の数がストップの上限・下限を外れていてそろえられない線があれば false。
+        /// </summary>
+        private bool MatchOwnStops(SerializedProperty path, Texture source)
+        {
+            var ok = true;
+            for (var line = 0; line < LineCount(path); line++)
+            {
+                if (!LineOwnColors(path, line)) continue;
+                var n = PointCount(path, line);
+                if (n < 2) continue;
+                var stops = LineStopsOf(path, line);
+                if (n == stops.Length) continue;
+                if (n < SpoitableColorPreset.MinStops || n > SpoitableColorPreset.MaxStops)
+                {
+                    ok = false;
+                    continue;
+                }
+
+                var ratios = ColorPathConfig.Ratios(ReadLinePositions(path, line), PathSpaceOf(path), TextureSize(source));
+                WriteOwnStops(path, line, EvaluateStops(stops, ratios), ratios);
+            }
+
+            return ok;
+        }
+
+        /// <summary>
+        /// 線 line の色を、その線だけの色にする(own)か、レイヤーの色に戻す。初めて分けるときは、今その線に見えている色から始める
+        /// (Relative なら点と同じ数、それ以外はレイヤーのバーの写し)。戻しても色は残しておき、また分けると戻る。
+        /// </summary>
+        private void SetLineOwnColors(SerializedProperty path, int line, bool own, Texture source)
+        {
+            if (own && LineOwnStops(path, line).arraySize < SpoitableColorPreset.MinStops)
+            {
+                var layerStops = StopsOf(CurrentColorLayer(layerName));
+                if (layerStops.Length < SpoitableColorPreset.MinStops)
+                {
+                    layerStops = new[] { (0f, Color.black), (1f, Color.white) };
+                }
+
+                var positions = ReadLinePositions(path, line);
+                if (PathModeOf(path) == ColorPathMode.Relative && positions.Count >= SpoitableColorPreset.MinStops &&
+                    positions.Count <= SpoitableColorPreset.MaxStops)
+                {
+                    var ratios = ColorPathConfig.Ratios(positions, PathSpaceOf(path), TextureSize(source));
+                    var relative = ColorPathConfig.RelativeStops(layerStops, ratios);
+                    IReadOnlyList<Color> colors = relative != null
+                        ? relative.Select(s => s.color).ToArray()
+                        : EvaluateStops(layerStops, ratios);
+                    WriteOwnStops(path, line, colors, ratios);
+                }
+                else
+                {
+                    WriteOwnStops(path, line, layerStops.Select(s => s.color).ToArray(),
+                        layerStops.Select(s => s.position).ToArray());
+                }
+            }
+
+            LineProperty(path, line).FindPropertyRelative(nameof(ColorPathLine.ownColors)).boolValue = own;
+            ApplyPathChange(null, own ? "経路の色を分ける" : "経路の色をレイヤーの色に戻す");
         }
 
         /// <summary>今表示しているテクスチャ。なければ null。</summary>
@@ -233,13 +361,13 @@ namespace faketuna.spoitable_color_changer.editor
 
         /// <summary>
         /// 線 line の点ごとの色(sRGB)。描かれる色と同じく、Relative で数が合えば各ストップの色、それ以外はバーを点の比で
-        /// 評価した色。経路が使われていない(明るさ・点が 2 個未満)ときは灰色。
+        /// 評価した色。経路が使われていない(明るさ・点が 2 個未満)ときは灰色。その線だけの色があればそれで求める。
         /// </summary>
         private Color[] PathPointColors(SerializedProperty path, int line, Vector2 size)
         {
             var positions = ReadLinePositions(path, line);
             var mode = PathModeOf(path);
-            var stops = StopsOf(CurrentColorLayer(layerName));
+            var stops = LineStopsOf(path, line);
             if (mode == ColorPathMode.Luminance || positions.Count < 2 || stops.Length == 0)
             {
                 return Enumerable.Repeat(new Color(0.6f, 0.6f, 0.6f, 1f), positions.Count).ToArray();
@@ -430,8 +558,10 @@ namespace faketuna.spoitable_color_changer.editor
             var lines = PathLines(path);
             lines.arraySize++;
             var line = lines.arraySize - 1;
-            // 配列を伸ばすと末尾が複製されるので、点を空にする
+            // 配列を伸ばすと末尾が複製されるので、点を空にし、色もレイヤーの色に戻す
             LinePoints(path, line).arraySize = 0;
+            LineProperty(path, line).FindPropertyRelative(nameof(ColorPathLine.ownColors)).boolValue = false;
+            LineOwnStops(path, line).arraySize = 0;
             return line;
         }
 
@@ -443,6 +573,8 @@ namespace faketuna.spoitable_color_changer.editor
                 if (PointCount(path, line) > 0) continue;
                 PathLines(path).DeleteArrayElementAtIndex(line);
                 if (_pathLine > line) _pathLine--;
+                // 経路だけの色のバーの状態(選んだストップ・HEX の下書き)は線の番号で持っているので、番号がずれたら捨てる
+                _pathGradient.Clear();
             }
 
             _pathLine = CurrentLine(path);
@@ -483,12 +615,15 @@ namespace faketuna.spoitable_color_changer.editor
             for (var i = 0; i < result.Count; i++) WritePoint(path, line, i, result[i], NoUv, source);
         }
 
-        /// <summary>Relative で、reference 以外の点が 2 個以上ある線の点の数を ts にそろえる(形は保つ)。</summary>
+        /// <summary>
+        /// Relative で、reference 以外の点が 2 個以上ある線の点の数を ts にそろえる(形は保つ)。
+        /// その線だけの色を使う線は、レイヤーのストップと数をそろえなくてよいので触らない。
+        /// </summary>
         private void SyncOtherLines(SerializedProperty path, int reference, IReadOnlyList<float> ts, Texture source)
         {
             for (var line = 0; line < LineCount(path); line++)
             {
-                if (line == reference) continue;
+                if (line == reference || LineOwnColors(path, line)) continue;
                 var count = PointCount(path, line);
                 if (count >= 2 && count != ts.Count) ResampleLine(path, line, ts, source);
             }
@@ -539,7 +674,10 @@ namespace faketuna.spoitable_color_changer.editor
         private void ResetPathPoints(SerializedProperty path, Texture source, bool relative)
         {
             DefaultPathLine(PathSpaceOf(path), source, out var a, out var b);
-            var positions = SortedStopPositions();
+            // 残す 1 本目がその線だけの色を使うなら、その色のストップの位置に置く
+            var positions = LineCount(path) > 0 && LineOwnColors(path, 0)
+                ? LineStopsOf(path, 0).Select(s => s.position).OrderBy(p => p).ToArray()
+                : SortedStopPositions();
             var ts = relative && positions.Length >= SpoitableColorPreset.MinStops &&
                      positions.Length <= SpoitableColorPreset.MaxStops
                 ? (IReadOnlyList<float>)positions
@@ -564,6 +702,20 @@ namespace faketuna.spoitable_color_changer.editor
                 if (relative != null)
                 {
                     preset = RebuildStops(relative.Select(s => s.color).ToList(), relative.Select(s => s.position).ToList());
+                }
+            }
+
+            if (PathModeOf(path) == ColorPathMode.Relative && next == ColorPathMode.Normal)
+            {
+                // その線だけの色を使う線も同じく、今見えている位置を自分のストップに書く
+                for (var line = 0; line < LineCount(path); line++)
+                {
+                    if (!LineOwnColors(path, line) || PointCount(path, line) < 2) continue;
+                    var ratios = ColorPathConfig.Ratios(ReadLinePositions(path, line), PathSpaceOf(path), size);
+                    var relative = ColorPathConfig.RelativeStops(LineStopsOf(path, line), ratios);
+                    if (relative == null) continue;
+                    WriteOwnStops(path, line, relative.Select(s => s.color).ToArray(),
+                        relative.Select(s => s.position).ToArray());
                 }
             }
 
@@ -610,6 +762,13 @@ namespace faketuna.spoitable_color_changer.editor
                 SyncOtherLines(path, reference, ts, source);
             }
 
+            if (next == ColorPathMode.Relative && !MatchOwnStops(path, source))
+            {
+                // その線だけの色を使う線は、点を動かさずに、その線のストップを点の数にそろえる
+                SetMessage($"Relative Grade の点は {SpoitableColorPreset.MinStops}〜{SpoitableColorPreset.MaxStops} 個にしてください" +
+                           "(そろえられなかった経路は Normal Grade として描きます)");
+            }
+
             path.FindPropertyRelative(nameof(ColorPath.mode)).intValue = (int)next;
             ApplyPathChange(preset, "色の並べ方を変える");
         }
@@ -626,33 +785,39 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>
         /// Relative で点とストップの数が違う線をそろえる。今の線が合っていなければ、今の線の点の位置の色でストップを作り直し
         /// (描いているのは Normal としての色なので、見た目はほぼそのまま)、ほかの線は形を保ったまま点を置き直す。
+        /// その線だけの色を使う線は、点を動かさずに、その線のストップを点の位置の色で作り直す。
         /// </summary>
         private void MatchStopsToPath(SerializedProperty path, Texture source)
         {
-            var reference = ReferenceLine(path);
-            if (reference < 0) return;
-            var positions = ReadLinePositions(path, reference);
-            var stops = StopsOf(CurrentColorLayer(layerName));
+            var range = $"Relative Grade の点は {SpoitableColorPreset.MinStops}〜{SpoitableColorPreset.MaxStops} 個にしてください";
             SerializedObject preset = null;
-            IReadOnlyList<float> ts;
-            if (positions.Count != stops.Length)
+            var reference = ReferenceLine(path);
+            if (reference >= 0)
             {
-                if (positions.Count < SpoitableColorPreset.MinStops || positions.Count > SpoitableColorPreset.MaxStops)
+                var positions = ReadLinePositions(path, reference);
+                var stops = StopsOf(CurrentColorLayer(layerName));
+                IReadOnlyList<float> ts;
+                if (positions.Count != stops.Length)
                 {
-                    SetMessage($"Relative Grade の点は {SpoitableColorPreset.MinStops}〜{SpoitableColorPreset.MaxStops} 個にしてください");
-                    return;
+                    if (positions.Count < SpoitableColorPreset.MinStops || positions.Count > SpoitableColorPreset.MaxStops)
+                    {
+                        SetMessage(range);
+                        return;
+                    }
+
+                    var ratios = ColorPathConfig.Ratios(positions, PathSpaceOf(path), TextureSize(source));
+                    preset = RebuildStops(EvaluateStops(stops, ratios), ratios);
+                    ts = ratios;
+                }
+                else
+                {
+                    ts = stops.Select(s => s.position).OrderBy(p => p).ToArray();
                 }
 
-                var ratios = ColorPathConfig.Ratios(positions, PathSpaceOf(path), TextureSize(source));
-                preset = RebuildStops(EvaluateStops(stops, ratios), ratios);
-                ts = ratios;
-            }
-            else
-            {
-                ts = stops.Select(s => s.position).OrderBy(p => p).ToArray();
+                SyncOtherLines(path, reference, ts, source);
             }
 
-            SyncOtherLines(path, reference, ts, source);
+            if (!MatchOwnStops(path, source)) SetMessage(range);
             ApplyPathChange(preset, "点とストップの数をそろえる");
         }
 
@@ -660,8 +825,17 @@ namespace faketuna.spoitable_color_changer.editor
         private void ReversePath(SerializedProperty path)
         {
             var line = CurrentLine(path);
+            if (!ReverseLine(path, line)) return;
+            var selected = SelectedPathPoint(path);
+            if (selected >= 0) _pathPoint = PointCount(path, line) - 1 - selected;
+            ApplyPathChange(null, "色の経路を逆向きにする");
+        }
+
+        /// <summary>線 line の点の並びを逆にする(確定はしない)。点が 2 個未満なら何もせず false。</summary>
+        private static bool ReverseLine(SerializedProperty path, int line)
+        {
             var n = PointCount(path, line);
-            if (n < 2) return;
+            if (n < 2) return false;
             var points = new List<(Vector3 position, Vector2 uv)>(n);
             for (var i = 0; i < n; i++)
             {
@@ -675,9 +849,60 @@ namespace faketuna.spoitable_color_changer.editor
                 PathPointField(path, line, i, nameof(ColorPathPoint.uv)).vector2Value = points[n - 1 - i].uv;
             }
 
-            var selected = SelectedPathPoint(path);
-            if (selected >= 0) _pathPoint = n - 1 - selected;
-            ApplyPathChange(null, "色の経路を逆向きにする");
+            return true;
+        }
+
+        /// <summary>
+        /// 画像の端ちょうど(1.0)の UV を、内側の画素に収める(PositionMap.Read は 0 以上 1 未満だけを読む。
+        /// 既定の線やテクスチャの Clamp で、端の点がちょうど 1 になることがある)。
+        /// </summary>
+        private static Vector2 InsideUv(Vector2 uv)
+        {
+            const float max = 1f - 1e-6f;
+            return new Vector2(Mathf.Clamp(uv.x, 0f, max), Mathf.Clamp(uv.y, 0f, max));
+        }
+
+        /// <summary>
+        /// どの経路も根元から始まるように、毛先側から描いた経路を逆向きにする(毛束マップで両端の根元→毛先の値を比べる)。
+        /// 1 回の Undo で戻せる。
+        /// </summary>
+        private void AlignPathsToRoots(SerializedProperty path, Texture source)
+        {
+            var strands = PositionMap.StrandsOf(Positions(source));
+            if (strands == null)
+            {
+                SetMessage("このテクスチャを使うメッシュが見つからないので、根元と毛先が分かりません");
+                return;
+            }
+
+            EnsurePathHints(path, source);
+            var reversed = 0;
+            var unknown = 0;
+            for (var line = 0; line < LineCount(path); line++)
+            {
+                var n = PointCount(path, line);
+                if (n < 2) continue;
+                var first = PathPointUv(path, line, 0, source);
+                var last = PathPointUv(path, line, n - 1, source);
+                if (!first.HasValue || !last.HasValue ||
+                    !PositionMap.Read(strands, InsideUv(first.Value), out var a, out _) ||
+                    !PositionMap.Read(strands, InsideUv(last.Value), out var b, out _))
+                {
+                    unknown++;
+                    continue;
+                }
+
+                // 同じくらいなら(横に描いた経路など)そのままにする
+                if (a.x <= b.x + 0.02f) continue;
+                ReverseLine(path, line);
+                reversed++;
+            }
+
+            ForgetPathPoint();
+            ApplyPathChange(null, "経路の向きを根元からにそろえる");
+            var message = reversed > 0 ? $"経路 {reversed} 本を、根元から始まるように逆向きにしました" : "どの経路も根元から始まっています";
+            if (unknown > 0) message += $"(端の点がモデルの上にない経路 {unknown} 本はそのままです)";
+            SetMessage(message);
         }
 
         /// <summary>新しい線を始める(次のクリックからその線に点を置く)。空の線が残っていれば、それを使う。</summary>
@@ -716,6 +941,7 @@ namespace faketuna.spoitable_color_changer.editor
             PathLines(path).DeleteArrayElementAtIndex(line);
             _pathLine = Mathf.Max(0, line - 1);
             ForgetPathPoint();
+            _pathGradient.Clear(); // 後ろの線の番号がずれるので、経路だけの色のバーの状態も捨てる
             ApplyPathChange(null, "色の経路を消す");
             SceneView.RepaintAll();
             Repaint();
@@ -731,7 +957,8 @@ namespace faketuna.spoitable_color_changer.editor
             var count = PointCount(path, line);
             if (index < 0 || index >= count) return false;
             var size = TextureSize(source);
-            var stops = StopsOf(CurrentColorLayer(layerName));
+            var own = LineOwnColors(path, line);
+            var stops = LineStopsOf(path, line);
             SerializedObject preset = null;
 
             if (PathModeOf(path) == ColorPathMode.Relative && count >= 2 && count == stops.Length)
@@ -745,10 +972,11 @@ namespace faketuna.spoitable_color_changer.editor
                 var relative = ColorPathConfig.RelativeStops(stops,
                     ColorPathConfig.Ratios(ReadLinePositions(path, line), PathSpaceOf(path), size));
                 // 同じ文字の点を、ストップと数が合っているほかの線からも消す(足すときと同じ線だけ。
-                // 数の合っていない線や作りかけの線は、ストップと対応していないので触らない)
-                for (var other = 0; other < LineCount(path); other++)
+                // 数の合っていない線や作りかけの線は、ストップと対応していないので触らない)。
+                // その線だけの色を使う線は、レイヤーのストップと関係ないので、ほかの線を巻き込まない(巻き込まれもしない)
+                for (var other = 0; !own && other < LineCount(path); other++)
                 {
-                    if (other == line || PointCount(path, other) != count) continue;
+                    if (other == line || LineOwnColors(path, other) || PointCount(path, other) != count) continue;
                     LinePoints(path, other).DeleteArrayElementAtIndex(index);
                 }
 
@@ -758,7 +986,7 @@ namespace faketuna.spoitable_color_changer.editor
                 {
                     var colors = relative.Select(s => s.color).ToList();
                     colors.RemoveAt(index);
-                    preset = RebuildStops(colors,
+                    preset = RebuildLineStops(path, line, own, colors,
                         ColorPathConfig.Ratios(ReadLinePositions(path, line), PathSpaceOf(path), size));
                 }
             }
@@ -890,11 +1118,14 @@ namespace faketuna.spoitable_color_changer.editor
             var count = PointCount(path, line);
             var index = inserting ? segment + 1 : count;
 
-            var stops = StopsOf(CurrentColorLayer(layerName));
+            var own = LineOwnColors(path, line);
+            var stops = path != null ? LineStopsOf(path, line) : StopsOf(CurrentColorLayer(layerName));
             // Relative で点とストップの数が合っている線に足すなら、ストップも足し、ほかの合っている線にも同じ文字の点を足す
+            // (その線だけの色を使う線は、その線のストップだけを足し、ほかの線とは対応させない)
             var sync = mode == ColorPathMode.Relative && count >= 2 && count == stops.Length;
-            var syncLines = sync
-                ? Enumerable.Range(0, LineCount(path)).Where(l => l != line && PointCount(path, l) == count).ToList()
+            var syncLines = sync && !own
+                ? Enumerable.Range(0, LineCount(path))
+                    .Where(l => l != line && !LineOwnColors(path, l) && PointCount(path, l) == count).ToList()
                 : new List<int>();
             var lineLimit = mode == ColorPathMode.Relative ? SpoitableColorPreset.MaxStops : ColorPath.MaxPoints;
             if (count >= lineLimit)
@@ -970,7 +1201,8 @@ namespace faketuna.spoitable_color_changer.editor
                     InsertPoint(path, other, index, added, NoUv, source);
                 }
 
-                preset = RebuildStops(relativeColors, ColorPathConfig.Ratios(ReadLinePositions(path, line), space, size));
+                preset = RebuildLineStops(path, line, own, relativeColors,
+                    ColorPathConfig.Ratios(ReadLinePositions(path, line), space, size));
             }
 
             ApplyPathChange(preset, inserting ? "色の経路に点を入れる" : "色の経路に点を足す");
@@ -1243,8 +1475,9 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>
         /// 経路の一覧(レイヤー一覧と同じ形)。行のクリックで今の経路を選び、下の +/− で足す・消す。
         /// mismatched は Relative で点とストップの数が合わない経路(行の点の数を警告の色にする)。
+        /// その経路だけの色を使う経路は、行にその色の小さなバーを出す。
         /// </summary>
-        private void DrawPathLineList(SerializedProperty path, int[] mismatched, int stopCount)
+        private void DrawPathLineList(SerializedProperty path, ColorPathConfig config, int[] mismatched, int stopCount)
         {
             var lines = LineCount(path);
             var rows = Mathf.Max(1, lines);
@@ -1278,17 +1511,28 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 var count = exists ? PointCount(path, i) : 0;
+                var own = exists && config.HasOwnColors(i);
                 GUI.Label(new Rect(row.x + 6f, row.y, 52f, row.height), $"経路 {i + 1}",
                     selected ? EditorStyles.boldLabel : EditorStyles.label);
-                GUI.Label(new Rect(row.x + 60f, row.y, row.width - 112f, row.height),
+                GUI.Label(new Rect(row.x + 60f, row.y, row.width - (own ? 146f : 112f), row.height),
                     count > 0 ? PathPointNames(i, count, lines) : selected || !exists ? "キャンバスをクリックして点を置く" : "点なし",
                     PathRowNames);
+
+                if (own && e.type == EventType.Repaint)
+                {
+                    // この経路だけの色(Relative の置き直しはせず、ストップのまま)
+                    var bar = new Rect(row.xMax - 84f, row.y + 7f, 30f, row.height - 14f);
+                    EditorGUI.DrawRect(new Rect(bar.x - 1f, bar.y - 1f, bar.width + 2f, bar.height + 2f), SccGui.SeparatorColor);
+                    var texture = _pathPreviews.Get(LineProperty(path, i).propertyPath + ":row", config.OwnStops[i].ToList());
+                    if (texture != null) GUI.DrawTexture(bar, texture, ScaleMode.StretchToFill);
+                }
 
                 var countRect = new Rect(row.xMax - 50f, row.y, 46f, row.height);
                 if (Array.IndexOf(mismatched, i) >= 0)
                 {
                     GUI.Label(countRect, new GUIContent($"{count} 点",
-                        $"Relative Grade のストップ({stopCount} 個)と数が合わないので、Normal Grade として描いています"), PathRowCountWarning);
+                        $"Relative Grade の{(own ? "この経路の" : "")}ストップ({config.StopCountOf(i, stopCount)} 個)と" +
+                        "数が合わないので、Normal Grade として描いています"), PathRowCountWarning);
                 }
                 else
                 {
@@ -1412,7 +1656,7 @@ namespace faketuna.spoitable_color_changer.editor
             var mismatched = config.MismatchedLines(stopCount);
 
             GUILayout.Space(6f);
-            DrawPathLineList(path, mismatched, stopCount);
+            DrawPathLineList(path, config, mismatched, stopCount);
 
             using (new EditorGUILayout.HorizontalScope())
             {
@@ -1440,6 +1684,25 @@ namespace faketuna.spoitable_color_changer.editor
                 GUILayout.Label($"点 {PointCount(path, CurrentLine(path))}/{limit}", EditorStyles.miniLabel);
             }
 
+            if (LineCount(path) > 0) DrawLineColors(path, config, CurrentLine(path), stopCount, source);
+
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label("すべての経路", EditorStyles.miniLabel, GUILayout.ExpandWidth(false));
+                GUILayout.FlexibleSpace();
+                using (new EditorGUI.DisabledScope(config.ActiveLineCount == 0))
+                {
+                    if (GUILayout.Button(new GUIContent("根元を始点にそろえる",
+                                "髪のボーンから求めた根元→毛先を見て、毛先側から描いた経路を逆向きにする(Ctrl+Z で戻せる)"),
+                            EditorStyles.miniButton, GUILayout.ExpandWidth(false)))
+                    {
+                        AlignPathsToRoots(path, source);
+                        SceneView.RepaintAll();
+                        GUIUtility.ExitGUI();
+                    }
+                }
+            }
+
             if (GUI.changed && PathSpaceOf(path) == ColorPathSpace.Model) SceneView.RepaintAll();
 
             if (!config.IsActive)
@@ -1448,12 +1711,15 @@ namespace faketuna.spoitable_color_changer.editor
             }
             else if (mismatched.Length > 0)
             {
-                var names = string.Join("・", mismatched.Select(i => $"経路 {i + 1}(点 {config.Lines[i].Length} 個)"));
+                var names = string.Join("・", mismatched.Select(i =>
+                    $"経路 {i + 1}(点 {config.Lines[i].Length} 個・{(config.HasOwnColors(i) ? "この経路の" : "")}ストップ " +
+                    $"{config.StopCountOf(i, stopCount)} 個)"));
                 EditorGUILayout.HelpBox(
-                    $"Relative Grade は点とストップの数をそろえる必要があります(ストップ {stopCount} 個)。" +
+                    "Relative Grade は点とストップの数をそろえる必要があります。" +
                     $"{names}は今は Normal Grade として描いています。", MessageType.Warning);
                 if (GUILayout.Button(new GUIContent("点とストップの数をそろえる",
-                        "今の経路の点の数が違えば、その点の位置の色でストップを作り直す。ほかの経路は形を保ったまま点を置き直す")))
+                        "今の経路の点の数が違えば、その点の位置の色でストップを作り直す。ほかの経路は形を保ったまま点を置き直す" +
+                        "(その経路だけの色を使う経路は、点を動かさずに、その経路のストップを作り直す)")))
                 {
                     MatchStopsToPath(path, source);
                     GUIUtility.ExitGUI();
@@ -1488,9 +1754,58 @@ namespace faketuna.spoitable_color_changer.editor
             EditorGUIUtility.labelWidth = labelWidth;
         }
 
+        private static readonly GUIContent[] LineColorLabels =
+        {
+            new GUIContent("レイヤーの色", "色タブのバーの色を使う(ほかの経路と同じ色)"),
+            new GUIContent("この経路だけ", "この経路だけの色を使う(下のバーで決める。色タブのバーとは別)"),
+        };
+
+        private readonly GradientEditorGui _pathGradient = new GradientEditorGui();
+        private readonly GradientPreviews _pathPreviews = new GradientPreviews();
+
+        /// <summary>選んでいる経路の色(レイヤーの色か、この経路だけの色)と、この経路だけの色のバー。</summary>
+        private void DrawLineColors(SerializedProperty path, ColorPathConfig config, int line, int layerStopCount,
+            Texture source)
+        {
+            var own = LineOwnColors(path, line);
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.PrefixLabel(new GUIContent("経路の色",
+                    "選んでいる経路の色を、色タブのバー(レイヤーの色)にするか、この経路だけの色にするか"));
+                var next = GUILayout.Toolbar(own ? 1 : 0, LineColorLabels, EditorStyles.miniButton);
+                if (next != (own ? 1 : 0))
+                {
+                    SetLineOwnColors(path, line, next == 1, source);
+                    _pathGradient.Clear();
+                    SceneView.RepaintAll();
+                    GUIUtility.ExitGUI(); // バーの欄が出たり消えたりするので、このフレームはここまで
+                }
+            }
+
+            if (!own) return;
+            _pathGradient.Draw(LineOwnStops(path, line), _pathPreviews, null, 0f, 1f,
+                OwnStopLayout(config, line, layerStopCount));
+        }
+
+        /// <summary>この経路だけの色のバーの表示(Relative で点と数が合えば、点の比の位置に出して位置と数をロックする)。</summary>
+        private StopLayout OwnStopLayout(ColorPathConfig config, int line, int layerStopCount)
+        {
+            if (!config.HasOwnColors(line) || !config.LineMatches(line, layerStopCount))
+            {
+                return new StopLayout { PathMode = true };
+            }
+
+            var ratios = config.Ratios(line, CurrentTextureSize());
+            var order = ColorPathConfig.RankOrder(config.OwnStops[line].Select(s => s.position).ToList());
+            var positions = new float[order.Length];
+            for (var k = 0; k < order.Length; k++) positions[order[k]] = ratios[k];
+            return new StopLayout { Positions = positions, LockPositions = true, PathMode = true, Hint = RelativeHint };
+        }
+
         /// <summary>
         /// 色の経路を使っているレイヤーのバーの表示(Relative は今の経路の点の比の位置に出して、位置と数をロックする)。
-        /// 今の経路の点の数が合っていなければ、合っている最初の経路の比を出す。
+        /// 今の経路の点の数が合っていなければ、合っている最初の経路の比を出す。その経路だけの色を使う経路は、
+        /// このバーと関係ないので使わない。
         /// </summary>
         private StopLayout PathStopLayout(string name)
         {
@@ -1501,12 +1816,15 @@ namespace faketuna.spoitable_color_changer.editor
             if (!config.IsRelative || layer == null) return new StopLayout { PathMode = true };
             var count = layer.stops.Count;
             var line = -1;
-            if (name == layerName && config.LineMatches(_pathLine, count)) line = _pathLine;
+            if (name == layerName && !config.HasOwnColors(_pathLine) && config.LineMatches(_pathLine, count))
+            {
+                line = _pathLine;
+            }
             else
             {
                 foreach (var i in config.ActiveLines)
                 {
-                    if (!config.LineMatches(i, count)) continue;
+                    if (config.HasOwnColors(i) || !config.LineMatches(i, count)) continue;
                     line = i;
                     break;
                 }

@@ -2,6 +2,7 @@
 // Pass 0: メッシュを UV の位置に描き、アバターのルートから見た位置を書く(アルファ 1 = メッシュが覆っている)
 // Pass 1: 覆っていない画素を、周りの画素の平均で埋める(アルファ 0.5 = 埋めた画素)
 // Pass 2: _SampleUv の画素を 1 × 1 に写す(CPU から 1 画素だけ読むため。ReadPixels の部分読みは上下の扱いが環境で違う)
+// Pass 3: メッシュを UV の位置に描き、TEXCOORD1.x(毛束の根元 0 → 毛先 1)を r に書く(毛束マップ。アルファは Pass 0 と同じ)
 Shader "Hidden/faketuna/SpoitableColorChanger/PositionMap"
 {
     Properties
@@ -111,6 +112,47 @@ Shader "Hidden/faketuna/SpoitableColorChanger/PositionMap"
             float4 frag(v2f_img i) : SV_Target
             {
                 return tex2Dlod(_MainTex, float4(_SampleUv.xy, 0, 0));
+            }
+            ENDCG
+        }
+
+        // 3: strand values in UV space
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.0
+            #include "UnityCG.cginc"
+
+            float4 _St;
+            float4 _UvShift;
+
+            struct appdata
+            {
+                float4 vertex : POSITION;
+                float2 uv : TEXCOORD0;
+                float2 strand : TEXCOORD1;
+            };
+
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                float value : TEXCOORD0;
+            };
+
+            v2f vert(appdata v)
+            {
+                v2f o;
+                float2 uv = v.uv * _St.xy + _St.zw - _UvShift.xy;
+                o.pos = UnityObjectToClipPos(float3(uv, 0.0));
+                o.value = v.strand.x;
+                return o;
+            }
+
+            float4 frag(v2f i) : SV_Target
+            {
+                return float4(i.value, 0.0, 0.0, 1.0);
             }
             ENDCG
         }

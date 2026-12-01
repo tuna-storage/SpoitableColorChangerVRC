@@ -166,6 +166,7 @@ namespace faketuna.spoitable_color_changer.editor
             PaintSession.SaveAll();
             ReleaseTextures();
             ReleaseGradientView();
+            _pathPreviews.Clear();
             _presetGui?.Dispose();
             _presetGui = null;
             _componentObject?.Dispose();
@@ -192,6 +193,7 @@ namespace faketuna.spoitable_color_changer.editor
             // 点の追加・削除が戻ると、選んでいた番号が別の点を指すことがあるので選び直してもらう
             ForgetGradientPoint();
             ForgetPathPoint();
+            _pathGradient.Clear(); // 経路だけの色のバーで選んでいたストップも、番号がずれることがある
             Repaint();
         }
 
@@ -224,6 +226,7 @@ namespace faketuna.spoitable_color_changer.editor
         {
             _toolDragging = false;
             _strokeSession = null;
+            _taperStroke = null;
             _lasso.Clear();
             GUIUtility.hotControl = 0;
             Repaint();
@@ -287,6 +290,7 @@ namespace faketuna.spoitable_color_changer.editor
                             layer.FindPropertyRelative(nameof(ColorLayer.name)).stringValue = d.name;
                             layer.FindPropertyRelative(nameof(ColorLayer.visible)).boolValue = true;
                             layer.FindPropertyRelative(nameof(ColorLayer.opacity)).floatValue = 1f;
+                            layer.FindPropertyRelative(nameof(ColorLayer.saturation)).floatValue = 0f;
                             var stops = layer.FindPropertyRelative(nameof(ColorLayer.stops));
                             stops.arraySize = d.stops.Count;
                             for (var i = 0; i < d.stops.Count; i++)

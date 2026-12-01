@@ -18,6 +18,7 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
         _SelectionTex ("Selection", 2D) = "white" {}
         _PosTex ("Position Map", 2D) = "black" {}
         _PathRegionTex ("Path Regions", 2D) = "black" {}
+        _StrandTex ("Strand Map", 2D) = "black" {}
     }
 
     CGINCLUDE
@@ -31,18 +32,23 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
     sampler2D _SelectionTex;
     sampler2D _PosTex;
     sampler2D _PathRegionTex; // 塗りマスクの塊ごとに、使う線のビット(値 × 255)。0 ならすべての線を使う
+    sampler2D _StrandTex;     // 毛束マップ(r: 根元 0 → 毛先 1、a: メッシュが覆っているか)
 
     float4 _LutParams;   // x: LUT の行の v 座標, y: LUT の幅
     float4 _Range;       // x: 黒点, y: 1 / (白点 - 黒点)
+    float4 _RangeCurve;  // x: 黒点・白点の扱い(0 クリップ, 1 ソフトニー, 2 圧縮), y: 黒点側の幅, z: 白点側の幅
+                         // (幅は黒点〜白点を 1 としたとき), w: 中間調(-1〜1。t の 4^(-w) 乗)。すべて 0 なら今までどおり
     float4 _MaskWeights; // マスクのどのチャンネルを使うか
     float4 _MaskParams;  // x: マスクを使う, y: 反転, z: マスクが sRGB, w: 不透明度
     float4 _PaintParams; // x: 塗りマスクを使う, y: 塗りマスクが sRGB
+    float4 _LayerColorParams; // x: 彩度の調整(-1〜1。OKLab の a, b を 1 + x 倍する)
     float4 _OverlayColor;  // マスク表示の色(linear)
     float4 _OverlayParams; // x: マスク表示の濃さ, y: 選択範囲があるか
     float _SourceIsLinearData; // 元テクスチャが sRGB でないとき 1(値を sRGB として解釈し直す)
 
     // グラデーションマスク
-    float4 _GradParams; // x: 種類(0 なし, 1 直線, 2 円形, 3 テクスチャ上の点, 4 モデル上の方向, 5 モデル上の点)
+    float4 _GradParams; // x: 種類(0 なし, 1 直線, 2 円形, 3 テクスチャ上の点, 4 モデル上の方向, 5 モデル上の点,
+                        //     6 毛束の根元→毛先)
                         // y: 反転, z: なめらか, w: 点の補間の指数
     float4 _GradA;      // 始点(テクスチャ上は UV、モデル上はアバターのルートから見た位置)
     float4 _GradB;      // 終点
@@ -108,6 +114,12 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
             -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
     }
 
+    // linear RGB が 0〜1 に収まっているか(OKLab との往復の誤差は許す)
+    bool InGamut(float3 c)
+    {
+        return all(c >= -1e-4) && all(c <= 1.0 + 1e-4);
+    }
+
     // OKLab の L(ColorMath.OklabLightness と同じ式)
     float OklabL(float3 c)
     {
@@ -117,11 +129,65 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
         return 0.2104542553 * CbrtSigned(l) + 0.7936177850 * CbrtSigned(m) - 0.0040720468 * CbrtSigned(s);
     }
 
+    // 元の明るさからバーの位置(0〜1)へ(LuminanceCurve.Evaluate と同じ式)
+    float RangeCurve(float lum)
+    {
+        float x = (lum - _Range.x) * _Range.y;
+        int kind = (int)(_RangeCurve.x + 0.5);
+        float kb = _RangeCurve.y;
+        float kw = _RangeCurve.z;
+        float t = saturate(x);
+        if (kind == 1)
+        {
+            // ソフトニー: 黒点の前後 ±幅 を 2 次式でつなぐ(つなぎ目で値と傾きがそろう)。白点の側は裏返し
+            if (kb > 1e-5 && x < kb)
+            {
+                float s = saturate((x + kb) / (2.0 * kb));
+                t = kb * s * s;
+            }
+            else if (kw > 1e-5 && x > 1.0 - kw)
+            {
+                float s = saturate((1.0 - x + kw) / (2.0 * kw));
+                t = 1.0 - kw * s * s;
+            }
+        }
+        else if (kind == 2)
+        {
+            // 圧縮: 黒点より暗いところ(明るさ 0 まで)を 0〜幅 に、つなぎ目で傾きが 1 になるべき乗で押し込む
+            float x0 = -_Range.x * _Range.y;
+            float x1 = (1.0 - _Range.x) * _Range.y;
+            if (kb > 1e-5 && x < kb)
+            {
+                float d = kb - x0;
+                t = kb * pow(saturate((x - x0) / d), d / kb);
+            }
+            else if (kw > 1e-5 && x > 1.0 - kw)
+            {
+                float d = x1 - (1.0 - kw);
+                t = 1.0 - kw * pow(saturate((x1 - x) / d), d / kw);
+            }
+        }
+
+        if (abs(_RangeCurve.w) > 1e-4) t = pow(t, exp2(-2.0 * _RangeCurve.w));
+        return t;
+    }
+
     // グラデーションマスクの値(0〜1)。種類が 0 なら 1(マスクなし)
     float GradientMask(float2 uv)
     {
         int mode = (int)(_GradParams.x + 0.5);
         if (mode == 0) return 1.0;
+
+        if (mode == 6)
+        {
+            // 毛束マップの値をそのまま使う。どのメッシュにも使われていない画素はマスクなし(0)
+            float4 sm = tex2Dlod(_StrandTex, float4(uv, 0, 0));
+            if (sm.a <= 0.0) return 0.0;
+            float gs = saturate(sm.r);
+            if (_GradParams.z > 0.5) gs = smoothstep(0.0, 1.0, gs);
+            if (_GradParams.y > 0.5) gs = 1.0 - gs;
+            return gs;
+        }
 
         bool model = mode >= 4;
         // テクスチャ上は画素の座標、モデル上は位置マップの位置で距離を測る
@@ -281,7 +347,7 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
             {
                 float4 src = SampleSourceLinear(i.uv);
                 float lsrc = OklabL(src.rgb);
-                float t = saturate((lsrc - _Range.x) * _Range.y);
+                float t = RangeCurve(lsrc);
                 bool usePath = _PathParams.x > 0.5;
                 float pathCovered = 1.0;
                 float pathLine = -1.0;
@@ -297,6 +363,31 @@ Shader "Hidden/faketuna/SpoitableColorChanger/Recolor"
                     float mid = _Range.x + 0.5 / _Range.y;
                     lab.x = saturate(lab.x + (lsrc - mid) * _PathParams.w);
                     grad = max(OklabToLinear(lab), 0.0);
+                }
+                if (abs(_LayerColorParams.x) > 1e-4)
+                {
+                    // 彩度: 明るさ(L)はそのままで、色み(a, b)だけを伸び縮みさせる
+                    float3 lab = LinearToOklab(grad);
+                    float k = 1.0 + _LayerColorParams.x;
+                    float3 rgb = OklabToLinear(float3(lab.x, lab.yz * k));
+                    if (k > 1.0 && !InGamut(rgb))
+                    {
+                        // 色域の外に出たら、チャンネルごとに切ると色相と明るさがずれるので、
+                        // 色域に収まるところまで倍率を戻す(1 倍のときは元のバーの色なので収まっている)
+                        float lo = 1.0;
+                        float hi = k;
+                        [unroll]
+                        for (int it = 0; it < 10; it++)
+                        {
+                            float mid = 0.5 * (lo + hi);
+                            if (InGamut(OklabToLinear(float3(lab.x, lab.yz * mid)))) lo = mid;
+                            else hi = mid;
+                        }
+
+                        rgb = OklabToLinear(float3(lab.x, lab.yz * lo));
+                    }
+
+                    grad = saturate(rgb);
                 }
                 float4 prev = tex2Dlod(_PrevTex, float4(i.uv, 0, 0));
 

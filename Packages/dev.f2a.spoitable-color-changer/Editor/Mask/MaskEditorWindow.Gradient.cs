@@ -13,6 +13,7 @@ namespace faketuna.spoitable_color_changer.editor
         {
             GradientMaskMode.None, GradientMaskMode.TextureLinear, GradientMaskMode.TextureRadial,
             GradientMaskMode.TexturePoints, GradientMaskMode.ModelDirection, GradientMaskMode.ModelPoints,
+            GradientMaskMode.ModelStrand,
         };
 
         private static readonly GUIContent[] GradientModeLabels =
@@ -23,6 +24,7 @@ namespace faketuna.spoitable_color_changer.editor
             new GUIContent("点", "テクスチャ上に置いた点の値を補間する"),
             new GUIContent("方向(モデル)", "モデル上で、始点から終点の向きに濃くなる"),
             new GUIContent("点(モデル)", "モデル上に置いた点の値を補間する"),
+            new GUIContent("根元→毛先", "毛束ごとに、根元から毛先へ濃くなる(髪のボーンから自動で決める。点や線を置かなくてよい)"),
         };
 
         private static readonly Vector2 NoUv = new Vector2(-1f, -1f);
@@ -77,7 +79,8 @@ namespace faketuna.spoitable_color_changer.editor
 
         private static bool IsModelMode(GradientMaskMode mode)
         {
-            return mode == GradientMaskMode.ModelDirection || mode == GradientMaskMode.ModelPoints;
+            return mode == GradientMaskMode.ModelDirection || mode == GradientMaskMode.ModelPoints ||
+                   mode == GradientMaskMode.ModelStrand;
         }
 
         private static bool IsPointsMode(GradientMaskMode mode)
@@ -672,7 +675,8 @@ namespace faketuna.spoitable_color_changer.editor
             component.Update();
             var gradient = GradientProperty(false);
             var mode = ModeOf(gradient);
-            if (gradient == null || !IsModelMode(mode)) return;
+            // 根元→毛先はボーンから決まるので、動かすものがない
+            if (gradient == null || !IsModelMode(mode) || mode == GradientMaskMode.ModelStrand) return;
 
             var root = TargetResolver.AvatarRootOf(target);
             var invert = Prop(gradient, nameof(GradientMask.invert)).boolValue;
@@ -874,6 +878,16 @@ namespace faketuna.spoitable_color_changer.editor
                     GUILayout.Label("キャンバスのクリックでモデル上の位置を拾い、シーンビューのハンドルで細かく動かせます。" +
                                     "UV を左右で共有しているメッシュでは、左右で違う濃さにはできません。", SccGui.Hint);
                     break;
+                case GradientMaskMode.ModelStrand:
+                    GUILayout.Label("毛束ごとに、根元が 0、毛先が 1 になります。髪のボーン(枝分かれしないボーンの鎖)に沿って測り、" +
+                                    "鎖のない部分(ボーンのない毛束や、頭にかぶせる部分)は UV の島ごとに高さで決めます(上ほど根元)。" +
+                                    "毛先の色にしたいレイヤーにこのマスクを付けると、下のレイヤーの色から毛先の色へ変わります。", SccGui.Hint);
+                    if (Positions(source) == null)
+                    {
+                        EditorGUILayout.HelpBox("このテクスチャを使うメッシュが見つからないので、このマスクは使えません。", MessageType.Warning);
+                    }
+
+                    break;
             }
         }
 
@@ -889,6 +903,8 @@ namespace faketuna.spoitable_color_changer.editor
                     return "ドラッグ: モデル上で始点→終点を引く\nシーンビュー: ハンドルで動かす";
                 case GradientMaskMode.TextureRadial:
                     return "ドラッグ: 中心から引き直す\nつまみ: 中心と半径";
+                case GradientMaskMode.ModelStrand:
+                    return "髪のボーンから自動で決まるので、キャンバスでの操作はありません\n右のマスクタブ: 反転・なめらか";
                 default:
                     return "ドラッグ: 引き直す\nつまみ: 始点と終点";
             }

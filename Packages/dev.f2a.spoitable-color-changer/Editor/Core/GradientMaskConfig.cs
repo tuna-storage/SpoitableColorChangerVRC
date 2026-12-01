@@ -43,9 +43,10 @@ namespace faketuna.spoitable_color_changer.editor
 
         public bool IsPoints => Mode == GradientMaskMode.TexturePoints || Mode == GradientMaskMode.ModelPoints;
 
-        /// <summary>モデル上の位置を使う種類(位置マップが要る)。</summary>
+        /// <summary>モデル上の位置を使う種類(位置マップが要る。毛束の根元→毛先は、位置マップと同じ形で描いた毛束マップを使う)。</summary>
         public bool UsesModel => !IsNone &&
-                                 (Mode == GradientMaskMode.ModelDirection || Mode == GradientMaskMode.ModelPoints);
+                                 (Mode == GradientMaskMode.ModelDirection || Mode == GradientMaskMode.ModelPoints ||
+                                  Mode == GradientMaskMode.ModelStrand);
 
         public bool Equals(GradientMaskConfig other)
         {

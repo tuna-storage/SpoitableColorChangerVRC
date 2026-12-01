@@ -43,7 +43,17 @@ namespace faketuna.spoitable_color_changer.editor
             public double LastUseTime;
         }
 
+        /// <summary>位置マップを描いたときの元(毛束マップをあとから同じ形で描くため)と、描いた毛束マップ。</summary>
+        private sealed class Origin
+        {
+            public Transform Root;
+            public List<(Renderer renderer, UvSource source)> Sources;
+            public bool Tried;
+            public RenderTexture Strands;
+        }
+
         private static readonly List<Entry> Cache = new List<Entry>();
+        private static readonly Dictionary<RenderTexture, Origin> Origins = new Dictionary<RenderTexture, Origin>();
         private static int s_useCounter;
         private static Material s_material;
 
@@ -74,8 +84,31 @@ namespace faketuna.spoitable_color_changer.editor
         {
             foreach (var e in Cache) Release(e.Map);
             Cache.Clear();
+            foreach (var origin in Origins.Values) ReleaseTexture(origin.Strands);
+            Origins.Clear();
             if (s_material != null) Object.DestroyImmediate(s_material);
             s_material = null;
+        }
+
+        /// <summary>
+        /// 位置マップ positions と同じ形・同じ大きさの毛束マップ(r: 根元 0 → 毛先 1、a: 位置マップと同じ覆い)。
+        /// 初めて求められたときに描き、位置マップを Release するときに一緒に捨てる。このクラスで描いた位置マップでなければ null。
+        /// </summary>
+        public static RenderTexture StrandsOf(Texture positions)
+        {
+            if (!(positions is RenderTexture map) || map == null || !Origins.TryGetValue(map, out var origin)) return null;
+            if (origin.Tried) return origin.Strands;
+            origin.Tried = true;
+            try
+            {
+                origin.Strands = RenderStrands(origin.Root, origin.Sources, map.width, map.height);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+            }
+
+            return origin.Strands;
         }
 
         /// <summary>
@@ -204,6 +237,7 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 Dilate(map);
+                Origins[map] = new Origin { Root = root, Sources = new List<(Renderer, UvSource)>(sources) };
                 return map;
             }
             catch
@@ -216,6 +250,92 @@ namespace faketuna.spoitable_color_changer.editor
                 GL.PopMatrix();
                 RenderTexture.active = previousActive;
                 foreach (var m in baked.Values)
+                {
+                    if (m != null) Object.DestroyImmediate(m);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 毛束マップを描く。頂点ごとの根元→毛先の値(StrandValues)をメッシュの写しの UV2 に入れて、UV の位置に描く
+        /// (元のメッシュには書き込まない)。読めないメッシュの部分は覆いなし(マスクなし)になる。呼び出し側で捨てる。
+        /// </summary>
+        private static RenderTexture RenderStrands(Transform root, IReadOnlyList<(Renderer renderer, UvSource source)> sources,
+            int width, int height)
+        {
+            if (sources.Count == 0) return null;
+            var mat = Material;
+            var baked = new Dictionary<Renderer, Mesh>();
+            var copies = new Dictionary<Renderer, Mesh>();
+            var shared = new Dictionary<Renderer, Mesh>();
+            foreach (var (renderer, source) in sources) shared[renderer] = source.Mesh;
+
+            var map = new RenderTexture(new RenderTextureDescriptor(width, height, RenderTextureFormat.ARGBHalf, 0)
+            {
+                sRGB = false,
+                useMipMap = false,
+                msaaSamples = 1,
+            })
+            {
+                name = "Spoitable strand map",
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+            };
+            map.Create();
+
+            var previousActive = RenderTexture.active;
+            GL.PushMatrix();
+            try
+            {
+                var values = StrandValues.Compute(root, shared.Keys, r => MeshFor(r, shared[r], baked));
+                foreach (var kv in values)
+                {
+                    var renderer = kv.Key;
+                    var t = kv.Value;
+                    var mesh = MeshFor(renderer, shared[renderer], baked);
+                    if (mesh == null || mesh.vertexCount != t.Length) continue;
+                    var copy = Object.Instantiate(mesh);
+                    copy.hideFlags = HideFlags.HideAndDontSave;
+                    copies[renderer] = copy;
+                    var uv2 = new List<Vector2>(t.Length);
+                    foreach (var v in t) uv2.Add(new Vector2(v, 0f));
+                    copy.SetUVs(1, uv2);
+                }
+
+                Graphics.SetRenderTarget(map);
+                GL.Clear(true, true, Color.clear);
+                GL.LoadOrtho();
+                foreach (var (renderer, source) in sources)
+                {
+                    if (!copies.TryGetValue(renderer, out var copy) || source.SubMesh >= copy.subMeshCount) continue;
+                    mat.SetVector(StId, source.St);
+                    foreach (var shift in Tiles(source))
+                    {
+                        mat.SetVector(UvShiftId, new Vector4(shift.x, shift.y, 0f, 0f));
+                        mat.SetPass(3);
+                        Graphics.DrawMeshNow(copy, Matrix4x4.identity, source.SubMesh);
+                    }
+                }
+
+                Dilate(map);
+                return map;
+            }
+            catch
+            {
+                ReleaseTexture(map);
+                throw;
+            }
+            finally
+            {
+                GL.PopMatrix();
+                RenderTexture.active = previousActive;
+                foreach (var m in baked.Values)
+                {
+                    if (m != null) Object.DestroyImmediate(m);
+                }
+
+                foreach (var m in copies.Values)
                 {
                     if (m != null) Object.DestroyImmediate(m);
                 }
@@ -346,11 +466,24 @@ namespace faketuna.spoitable_color_changer.editor
             }
         }
 
+        /// <summary>位置マップを捨てる(毛束マップを描いていれば、それも)。</summary>
         public static void Release(RenderTexture map)
         {
-            if (map == null) return;
-            map.Release();
-            Object.DestroyImmediate(map);
+            if (ReferenceEquals(map, null)) return;
+            if (Origins.TryGetValue(map, out var origin))
+            {
+                Origins.Remove(map);
+                ReleaseTexture(origin.Strands);
+            }
+
+            ReleaseTexture(map);
+        }
+
+        private static void ReleaseTexture(RenderTexture texture)
+        {
+            if (texture == null) return;
+            texture.Release();
+            Object.DestroyImmediate(texture);
         }
     }
 }

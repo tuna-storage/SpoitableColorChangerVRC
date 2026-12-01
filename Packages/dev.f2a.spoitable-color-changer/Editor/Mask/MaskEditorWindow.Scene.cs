@@ -70,6 +70,14 @@ namespace faketuna.spoitable_color_changer.editor
         private int _sceneControl;
         private bool _sceneStampMaskChanged; // このイベントで塗りマスクを書き換えた(まとめて 1 回だけ送る)
         private bool _sceneStampSelectionChanged;
+
+        // なぞっている面の最後の位置。次の当たりはこれにいちばん近い面にする(手前に重なった髪を突き抜けて追う)
+        private Vector3 _sceneStrokePoint;
+        private bool _sceneStrokeHasPoint;
+
+        // 塗る道具のストロークの跡(このストロークの濃さ)。手前の髪に隠れた部分を薄く透かして見せる
+        private Texture2D _sceneTrail;
+        private bool _sceneTrailShown;
         private Tool _sceneOverlayTool; // 最後にシーンビューへ描いたときの道具(選択範囲を出すかが道具で変わる)
 
         // 対象のテクスチャの一覧(Material 指定ではアバター全体を走査するので、シーンビューのイベントごとには求めない)
@@ -110,6 +118,7 @@ namespace faketuna.spoitable_color_changer.editor
             _hoverPending = false;
             FinishSceneStroke();
             ReleaseHover();
+            ReleaseSceneTrail();
             SceneMesh.Clear();
             _sceneTextures = null;
             _sceneHasHit = false;
@@ -126,6 +135,41 @@ namespace faketuna.spoitable_color_changer.editor
             _hoverSession = null;
         }
 
+        private void ReleaseSceneTrail()
+        {
+            if (_sceneTrail != null) DestroyImmediate(_sceneTrail);
+            _sceneTrail = null;
+            _sceneTrailShown = false;
+        }
+
+        /// <summary>このストロークの跡(_strokeAlpha)を、透かし表示用のテクスチャに送る。</summary>
+        private void UploadSceneTrail(PaintSession session)
+        {
+            var w = session.Width;
+            var h = session.Height;
+            if (_strokeAlpha == null || _strokeAlpha.Length != w * h) return;
+            if (_sceneTrail != null && (_sceneTrail.width != w || _sceneTrail.height != h))
+            {
+                DestroyImmediate(_sceneTrail);
+                _sceneTrail = null;
+            }
+
+            if (_sceneTrail == null)
+            {
+                _sceneTrail = new Texture2D(w, h, TextureFormat.R8, false, true)
+                {
+                    name = "Spoitable stroke trail",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+            }
+
+            _sceneTrail.LoadRawTextureData(_strokeAlpha);
+            _sceneTrail.Apply(false, false);
+            _sceneTrailShown = true;
+        }
+
         private void OnSelectionUpdated()
         {
             if (sceneShowSelection && IsSelectionTool(tool)) SceneView.RepaintAll();
@@ -136,6 +180,7 @@ namespace faketuna.spoitable_color_changer.editor
         {
             if (!_sceneStroke) return;
             ResetSceneStroke();
+            _taperStroke = null;
             SceneView.RepaintAll();
         }
 
@@ -144,6 +189,8 @@ namespace faketuna.spoitable_color_changer.editor
             _sceneStroke = false;
             _sceneStrokeSession = null;
             _sceneLastHasPixel = false;
+            _sceneStrokeHasPoint = false;
+            _sceneTrailShown = false;
             if (_sceneControl != 0 && GUIUtility.hotControl == _sceneControl) GUIUtility.hotControl = 0;
         }
 
@@ -805,6 +852,8 @@ namespace faketuna.spoitable_color_changer.editor
                     Buffer.BlockCopy(session.Data, 0, _strokeBase, 0, length);
                     Array.Clear(_strokeAlpha, 0, length);
                     StartSceneStroke(session, BrushTarget());
+                    BeginTaperStroke(session, source, false, _sceneStrokeTarget, brushStrength, MaskSelection.For(w, h),
+                        session.Snapshot);
                     SceneStamp(session, source, _sceneHit);
                     FlushSceneStamp(session);
                     break;
@@ -817,11 +866,13 @@ namespace faketuna.spoitable_color_changer.editor
                     var working = PrepareSelection(session, subtract ? OpSubtract : OpAdd);
                     if (working == null) break;
                     MaskHistory.Begin(null);
+                    var before = MaskSelection.For(w, h); // 描く前の選択範囲(書き換えない配列)
                     MaskSelection.Set(working, w, h);
                     EnsureStrokeBuffers(working.Length);
                     Buffer.BlockCopy(working, 0, _strokeBase, 0, working.Length);
                     Array.Clear(_strokeAlpha, 0, working.Length);
                     StartSceneStroke(session, subtract ? (byte)0 : (byte)255);
+                    BeginTaperStroke(session, source, true, _sceneStrokeTarget, 1f, null, before);
                     SceneStamp(session, source, _sceneHit);
                     FlushSceneStamp(session);
                     break;
@@ -839,6 +890,10 @@ namespace faketuna.spoitable_color_changer.editor
             _sceneStrokeSession = session;
             _sceneLastMouse = Event.current.mousePosition;
             _sceneLastHasPixel = false;
+            // 押したところ(いちばん手前の面)から、その面を追う
+            _sceneStrokePoint = _sceneHit.Point;
+            _sceneStrokeHasPoint = _sceneHasHit;
+            _sceneTrailShown = false;
             HideHover();
         }
 
@@ -853,12 +908,17 @@ namespace faketuna.spoitable_color_changer.editor
             for (var s = 1; s <= steps; s++)
             {
                 var p = Vector2.Lerp(from, mouse, (float)s / steps);
-                if (mesh.Raycast(HandleUtility.GUIPointToWorldRay(p), out var hit))
+                // なぞっている間は、いちばん手前ではなく前の位置にいちばん近い面に当てる。途中で手前に別の髪が
+                // 重なっても、なぞり始めた毛束から外れない
+                var near = _sceneStrokeHasPoint ? _sceneStrokePoint : (Vector3?)null;
+                if (mesh.Raycast(HandleUtility.GUIPointToWorldRay(p), near, out var hit))
                 {
                     SceneStamp(session, source, hit);
                     _sceneHit = hit;
                     _sceneHasHit = true;
                     _sceneHitView = view;
+                    _sceneStrokePoint = hit.Point;
+                    _sceneStrokeHasPoint = true;
                 }
                 else
                 {
@@ -930,6 +990,8 @@ namespace faketuna.spoitable_color_changer.editor
                 if (changed) _sceneStampMaskChanged = true;
             }
 
+            // 入り・抜きの長さは、モデルの上の距離で測る(継ぎ目をまたいでも、見た目どおりの位置で細くなる)
+            _taperStroke?.Add(pixel, hit.Point, worldPerPixel, connect);
             _sceneLastPixel = pixel;
             _sceneLastPoint = hit.Point;
             _sceneLastWorldPerPixel = worldPerPixel;
@@ -942,7 +1004,12 @@ namespace faketuna.spoitable_color_changer.editor
         /// </summary>
         private void FlushSceneStamp(PaintSession session)
         {
-            if (_sceneStampMaskChanged && session != null) session.Changed();
+            if (_sceneStampMaskChanged && session != null)
+            {
+                session.Changed();
+                UploadSceneTrail(session);
+            }
+
             if (_sceneStampSelectionChanged) MaskSelection.Changed();
             _sceneStampMaskChanged = false;
             _sceneStampSelectionChanged = false;
@@ -955,15 +1022,17 @@ namespace faketuna.spoitable_color_changer.editor
             var strokeTool = _sceneStrokeTool;
             var strokeTarget = _sceneStrokeTarget;
             ResetSceneStroke();
+            // 離したところで入り・抜きを付けて描き直す(ストロークと同じ 1 回の Undo に入る)
+            ApplyTaperOnFinish();
             if (strokeTool == Tool.SelectBrush)
             {
                 var selection = MaskSelection.Current.Data;
                 if (selection != null && MaskOps.IsEmpty(selection)) MaskSelection.Clear();
-                MaskHistory.End(strokeTarget == 0 ? "選択範囲をなぞって削る" : "選択範囲をなぞって足す");
+                KeepLastTaperStroke(MaskHistory.End(strokeTarget == 0 ? "選択範囲をなぞって削る" : "選択範囲をなぞって足す"));
             }
             else
             {
-                MaskHistory.End(strokeTarget == 0 ? "マスクを消す" : "マスクを塗る");
+                KeepLastTaperStroke(MaskHistory.End(strokeTarget == 0 ? "マスクを消す" : "マスクを塗る"));
             }
 
             Repaint();
@@ -976,11 +1045,25 @@ namespace faketuna.spoitable_color_changer.editor
             // 選択範囲は範囲選択の道具のときだけ出す(塗っているときは塗りに集中できるように)
             var showSelection = sceneShowSelection && IsSelectionTool(tool) && MaskSelection.Texture != null;
             var showHover = _hoverShown && _hoverTexture != null && session != null && _hoverSession == session;
-            if (!showSelection && !showHover) return;
+            // 塗る道具でなぞっている間は、手前の髪に隠れた部分の跡を薄く透かす(見えている部分はプレビューに出る)
+            var showTrail = _sceneStroke && _sceneStrokeTool != Tool.SelectBrush && _sceneTrailShown &&
+                            _sceneTrail != null && session != null && session == _sceneStrokeSession;
+            if (!showSelection && !showHover && !showTrail) return;
             var mesh = SceneMesh.Get(target, source);
             if (mesh == null || mesh.Parts.Count == 0) return;
-            if (showSelection) SceneOverlay.Draw(mesh, MaskSelection.Texture, sceneSelectionColor, source);
+            if (showSelection)
+            {
+                // ペン選択でなぞっている間は、手前の髪に隠れた部分の選択範囲も薄く透かす
+                var xray = _sceneStroke && _sceneStrokeTool == Tool.SelectBrush;
+                SceneOverlay.Draw(mesh, MaskSelection.Texture, sceneSelectionColor, source, true, xray);
+            }
+
             if (showHover) SceneOverlay.Draw(mesh, _hoverTexture, sceneHoverColor, source);
+            if (showTrail)
+            {
+                var trailColor = new Color(overlayColor.r, overlayColor.g, overlayColor.b, 0.8f);
+                SceneOverlay.Draw(mesh, _sceneTrail, trailColor, source, false, true);
+            }
         }
 
         /// <summary>塗る道具のブラシの円。半径は、当たった三角形の UV の密度から画素をワールドの長さに直したもの。</summary>

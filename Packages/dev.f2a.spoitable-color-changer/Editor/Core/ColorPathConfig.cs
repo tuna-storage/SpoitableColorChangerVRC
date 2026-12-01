@@ -27,17 +27,33 @@ namespace faketuna.spoitable_color_changer.editor
 
         public readonly float Shading;
 
+        /// <summary>線ごとの、その線だけの色(位置は 0〜1 に収めたもの)。レイヤーの色を使う線は null。</summary>
+        public readonly (float position, Color color)[][] OwnStops;
+
         private ColorPathConfig(ColorPath p)
         {
             Mode = p?.mode ?? ColorPathMode.Luminance;
             Space = p?.space ?? ColorPathSpace.Model;
-            var lines = p?.lines?.Take(ColorPath.MaxLines).Select(l => l?.points ?? new List<ColorPathPoint>())
-                .Select(points => points.Take(ColorPath.MaxPoints).ToArray())
-                .ToArray() ?? Array.Empty<ColorPathPoint[]>();
+            var source = p?.lines?.Take(ColorPath.MaxLines).ToArray() ?? Array.Empty<ColorPathLine>();
+            var lines = source.Select(l => (l?.points ?? new List<ColorPathPoint>()).Take(ColorPath.MaxPoints).ToArray())
+                .ToArray();
             Lines = lines.Select(l => l.Select(q => q.position).ToArray()).ToArray();
             Uvs = lines.Select(l => l.Select(q => Space == ColorPathSpace.Texture ? (Vector2)q.position : q.uv).ToArray())
                 .ToArray();
             Shading = Mathf.Clamp01(p?.shading ?? 1f);
+            OwnStops = source.Select(CaptureOwnStops).ToArray();
+        }
+
+        /// <summary>線の自前の色。使っていないか、ストップが足りなければ null(レイヤーの色で描く)。</summary>
+        private static (float position, Color color)[] CaptureOwnStops(ColorPathLine line)
+        {
+            if (line == null || !line.ownColors || line.stops == null || line.stops.Count < SpoitableColorPreset.MinStops)
+            {
+                return null;
+            }
+
+            return line.stops.Take(SpoitableColorPreset.MaxStops).Select(s => (Mathf.Clamp01(s.position), s.color))
+                .ToArray();
         }
 
         public static ColorPathConfig Capture(ColorPath p)
@@ -162,26 +178,51 @@ namespace faketuna.spoitable_color_changer.editor
             return result;
         }
 
-        /// <summary>Relative で、線 line の点の数がストップの数と合っている(その線は点の比の位置にストップを置いて描く)。</summary>
-        public bool LineMatches(int line, int stopCount)
+        /// <summary>線 line が自前の色を使う。</summary>
+        public bool HasOwnColors(int line)
         {
-            return IsRelative && line >= 0 && line < Lines.Length && Lines[line].Length >= 2 &&
-                   Lines[line].Length == stopCount;
+            return line >= 0 && line < OwnStops.Length && OwnStops[line] != null;
+        }
+
+        /// <summary>線 line の色のストップの数(自前の色ならその数、なければレイヤーの数 layerStopCount)。</summary>
+        public int StopCountOf(int line, int layerStopCount)
+        {
+            return HasOwnColors(line) ? OwnStops[line].Length : layerStopCount;
         }
 
         /// <summary>
-        /// 線 line を描くときのストップ。Relative で数が合えば点の比の位置に置き直したもの、それ以外は null
-        /// (レイヤーのストップのまま描く)。プリセットの値は書き換えない。
+        /// Relative で、線 line の点の数が、その線の色(自前の色、なければレイヤーの色)のストップの数と合っている
+        /// (その線は点の比の位置にストップを置いて描く)。
         /// </summary>
-        public (float position, Color color)[] LineStops(int line, (float position, Color color)[] stops, Vector2 size)
+        public bool LineMatches(int line, int layerStopCount)
         {
-            return LineMatches(line, stops?.Length ?? 0) ? RelativeStops(stops, Ratios(line, size)) : null;
+            return IsRelative && line >= 0 && line < Lines.Length && Lines[line].Length >= 2 &&
+                   Lines[line].Length == StopCountOf(line, layerStopCount);
         }
 
-        /// <summary>Relative なのに、点の数がストップと合っていない線(Normal として描いている)。</summary>
-        public int[] MismatchedLines(int stopCount)
+        /// <summary>
+        /// 線 line を描くときのストップ。自前の色があればそれ(Relative で数が合えば点の比の位置に置き直したもの)。
+        /// なければ、Relative で数が合うときはレイヤーのストップを点の比の位置に置き直したもの、それ以外は null
+        /// (レイヤーのストップのまま描く)。プリセットの値は書き換えない。
+        /// </summary>
+        public (float position, Color color)[] LineStops(int line, (float position, Color color)[] layerStops, Vector2 size)
         {
-            return IsRelative ? ActiveLines.Where(i => Lines[i].Length != stopCount).ToArray() : Array.Empty<int>();
+            var layerCount = layerStops?.Length ?? 0;
+            if (HasOwnColors(line))
+            {
+                var own = OwnStops[line];
+                return LineMatches(line, layerCount) ? RelativeStops(own, Ratios(line, size)) : own;
+            }
+
+            return LineMatches(line, layerCount) ? RelativeStops(layerStops, Ratios(line, size)) : null;
+        }
+
+        /// <summary>Relative なのに、点の数がその線の色のストップと合っていない線(Normal として描いている)。</summary>
+        public int[] MismatchedLines(int layerStopCount)
+        {
+            return IsRelative
+                ? ActiveLines.Where(i => Lines[i].Length != StopCountOf(i, layerStopCount)).ToArray()
+                : Array.Empty<int>();
         }
 
         public bool Equals(ColorPathConfig other)
@@ -194,6 +235,10 @@ namespace faketuna.spoitable_color_changer.editor
             for (var i = 0; i < Lines.Length; i++)
             {
                 if (!Lines[i].SequenceEqual(other.Lines[i]) || !Uvs[i].SequenceEqual(other.Uvs[i])) return false;
+                var own = OwnStops[i];
+                var otherOwn = other.OwnStops[i];
+                if ((own == null) != (otherOwn == null)) return false;
+                if (own != null && !own.SequenceEqual(otherOwn)) return false;
             }
 
             return true;
@@ -213,6 +258,9 @@ namespace faketuna.spoitable_color_changer.editor
                 h = HashCode.Combine(h, Lines[i].Length);
                 foreach (var p in Lines[i]) h = HashCode.Combine(h, p);
                 foreach (var uv in Uvs[i]) h = HashCode.Combine(h, uv);
+                h = HashCode.Combine(h, OwnStops[i] != null);
+                if (OwnStops[i] == null) continue;
+                foreach (var s in OwnStops[i]) h = HashCode.Combine(h, s.position, s.color);
             }
 
             return h;

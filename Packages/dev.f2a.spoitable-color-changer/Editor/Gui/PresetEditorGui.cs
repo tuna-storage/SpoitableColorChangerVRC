@@ -22,6 +22,23 @@ namespace faketuna.spoitable_color_changer.editor
             new GUIContent("手動", "黒点と白点を手で決める(分布の上のつまみをドラッグ)"),
         };
 
+        private static readonly GUIContent CurveLabel = new GUIContent("端の処理",
+            "黒点・白点の外側とその近くの明るさを、バーの端へどう寄せるか(色の経路を使うレイヤーには効かない)");
+
+        private static readonly GUIContent[] CurveOptions =
+        {
+            new GUIContent("クリップ", "黒点より暗いところはすべてバーの左端、白点より明るいところはすべて右端の色にする(今までの動き)"),
+            new GUIContent("ソフトニー",
+                "黒点・白点の前後(幅の分)をなめらかにつなぐ。幅より外はクリップと同じ。黒点ちょうどの明るさは、左端より少し内側の色になる"),
+            new GUIContent("圧縮", "黒点より暗いところを切り捨てず、黒点〜黒点 + 幅 の間に押し込む(いちばん暗いところが左端)。白点の側も同じ"),
+        };
+
+        private static readonly GUIContent BlackKneeLabel = new GUIContent("黒側の幅", "黒点のまわりをなめらかにする幅(明るさの単位)。0 なら黒点で切る");
+        private static readonly GUIContent WhiteKneeLabel = new GUIContent("白側の幅", "白点のまわりをなめらかにする幅(明るさの単位)。0 なら白点で切る");
+
+        private static readonly GUIContent MidtoneLabel = new GUIContent("中間調",
+            "中間の明るさの寄せ方。0 でそのまま、- で暗い側(バーの左寄りの色)、+ で明るい側(右寄りの色)に寄る。黒点・白点は動かない");
+
         private readonly GradientPreviews _previews = new GradientPreviews();
         private readonly GradientEditorGui _gradient = new GradientEditorGui();
         private SerializedObject _so;
@@ -262,6 +279,7 @@ namespace faketuna.spoitable_color_changer.editor
                 var layer = layers.ArrayElement(index);
                 layer.FindPropertyRelative(nameof(ColorLayer.visible)).boolValue = true;
                 layer.FindPropertyRelative(nameof(ColorLayer.opacity)).floatValue = 1f;
+                layer.FindPropertyRelative(nameof(ColorLayer.saturation)).floatValue = 0f;
                 var stops = layer.FindPropertyRelative(nameof(ColorLayer.stops));
                 stops.arraySize = 2;
                 SetStop(stops.ArrayElement(0), 0f, Color.black);
@@ -301,6 +319,7 @@ namespace faketuna.spoitable_color_changer.editor
             var layer = Layers.ArrayElement(index);
             var nameProp = layer.FindPropertyRelative(nameof(ColorLayer.name));
             var opacity = layer.FindPropertyRelative(nameof(ColorLayer.opacity));
+            var saturation = layer.FindPropertyRelative(nameof(ColorLayer.saturation));
             var stops = layer.FindPropertyRelative(nameof(ColorLayer.stops));
 
             var labelWidth = EditorGUIUtility.labelWidth;
@@ -314,6 +333,8 @@ namespace faketuna.spoitable_color_changer.editor
             }
 
             EditorGUILayout.Slider(opacity, 0f, 1f, new GUIContent("不透明度", "下のレイヤー(または元の色)に重ねる濃さ"));
+            EditorGUILayout.Slider(saturation, -1f, 1f,
+                new GUIContent("彩度", "バーの色の鮮やかさ。0 でバーの色のまま、-1 で灰色、+1 で 2 倍の鮮やかさ(明るさは変えない)"));
             EditorGUIUtility.labelWidth = labelWidth;
 
             GUILayout.Space(4f);
@@ -441,7 +462,7 @@ namespace faketuna.spoitable_color_changer.editor
                     e.Use();
                     break;
                 case EventType.Repaint:
-                    DrawRangeGraph(graph, stats, lo, hi, manual);
+                    DrawRangeGraph(graph, stats, lo, hi, manual, CurveParams(lo, hi));
                     if (manual)
                     {
                         EditorGUIUtility.AddCursorRect(rect, MouseCursor.ResizeHorizontal);
@@ -491,9 +512,53 @@ namespace faketuna.spoitable_color_changer.editor
                         SccGui.Hint);
                 }
             }
+
+            DrawCurve();
         }
 
-        private static void DrawRangeGraph(Rect rect, LuminanceStats stats, float lo, float hi, bool manual)
+        /// <summary>黒点・白点の扱い(クリップ・ソフトニー・圧縮)と中間調。</summary>
+        private void DrawCurve()
+        {
+            var curve = _so.FindProperty(nameof(SpoitableColorPreset.rangeCurve));
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                GUILayout.Label(CurveLabel, GUILayout.Width(96f));
+                EditorGUI.BeginChangeCheck();
+                var next = GUILayout.Toolbar(curve.enumValueIndex, CurveOptions, EditorStyles.miniButton);
+                if (EditorGUI.EndChangeCheck()) curve.enumValueIndex = next;
+            }
+
+            var labelWidth = EditorGUIUtility.labelWidth;
+            EditorGUIUtility.labelWidth = 96f;
+            if (curve.enumValueIndex != (int)LuminanceRangeCurve.Clip)
+            {
+                EditorGUILayout.Slider(_so.FindProperty(nameof(SpoitableColorPreset.blackKnee)), 0f, LuminanceCurve.MaxKnee,
+                    BlackKneeLabel);
+                EditorGUILayout.Slider(_so.FindProperty(nameof(SpoitableColorPreset.whiteKnee)), 0f, LuminanceCurve.MaxKnee,
+                    WhiteKneeLabel);
+            }
+
+            EditorGUILayout.Slider(_so.FindProperty(nameof(SpoitableColorPreset.midtone)), -1f, 1f, MidtoneLabel);
+            EditorGUIUtility.labelWidth = labelWidth;
+        }
+
+        /// <summary>分布のグラフに引く線の値(描くときと同じ式)。</summary>
+        private Vector4 CurveParams(float lo, float hi)
+        {
+            var black = Mathf.Clamp01(Mathf.Min(lo, hi));
+            var white = Mathf.Clamp01(Mathf.Max(lo, hi));
+            return LuminanceCurve.Params(
+                (LuminanceRangeCurve)_so.FindProperty(nameof(SpoitableColorPreset.rangeCurve)).enumValueIndex,
+                _so.FindProperty(nameof(SpoitableColorPreset.blackKnee)).floatValue,
+                _so.FindProperty(nameof(SpoitableColorPreset.whiteKnee)).floatValue,
+                _so.FindProperty(nameof(SpoitableColorPreset.midtone)).floatValue,
+                black, white);
+        }
+
+        private static readonly Vector3[] CurvePoints = new Vector3[65];
+
+        private static void DrawRangeGraph(Rect rect, LuminanceStats stats, float lo, float hi, bool manual,
+            Vector4 curve)
         {
             EditorGUI.DrawRect(rect, new Color(0f, 0f, 0f, SccGui.Pro ? 0.25f : 0.1f));
             if (stats != null)
@@ -517,6 +582,21 @@ namespace faketuna.spoitable_color_changer.editor
             var width = manual ? 3f : 2f;
             EditorGUI.DrawRect(new Rect(x0 - width * 0.5f, rect.y, width, rect.height), marker);
             EditorGUI.DrawRect(new Rect(x1 - width * 0.5f, rect.y, width, rect.height), marker);
+
+            // 明るさ(横)からバーの位置(縦)への写し方。端の処理と中間調で曲がる
+            var black = Mathf.Clamp01(Mathf.Min(lo, hi));
+            var white = Mathf.Clamp01(Mathf.Max(lo, hi));
+            for (var i = 0; i < CurvePoints.Length; i++)
+            {
+                var lum = (float)i / (CurvePoints.Length - 1);
+                var t = LuminanceCurve.Evaluate(lum, black, white, curve);
+                CurvePoints[i] = new Vector3(rect.x + rect.width * lum, rect.yMax - rect.height * t, 0f);
+            }
+
+            var prevColor = Handles.color;
+            Handles.color = SccGui.Pro ? new Color(1f, 0.85f, 0.3f, 0.95f) : new Color(0.75f, 0.4f, 0f, 0.95f);
+            Handles.DrawAAPolyLine(2f, CurvePoints);
+            Handles.color = prevColor;
         }
 
         public void Dispose()

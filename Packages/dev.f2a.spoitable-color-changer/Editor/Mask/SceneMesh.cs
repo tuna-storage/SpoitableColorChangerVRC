@@ -373,8 +373,20 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>いちばん手前の当たり(両面)。どこにも当たらなければ false。</summary>
         public bool Raycast(Ray ray, out SceneHit hit)
         {
+            return Raycast(ray, null, out hit);
+        }
+
+        /// <summary>
+        /// レイの当たり(両面)。near がなければいちばん手前、あれば near にいちばん近い当たり(なぞっている途中で、
+        /// 手前に重なった髪を突き抜けて、なぞり始めた面を追うため)。どこにも当たらなければ false。
+        /// </summary>
+        public bool Raycast(Ray ray, Vector3? near, out SceneHit hit)
+        {
             hit = default;
-            var best = float.MaxValue;
+            var useNear = near.HasValue;
+            var reference = near ?? Vector3.zero;
+            var best = float.MaxValue; // 選んだ当たりまでの距離
+            var bestScore = float.MaxValue; // 選ぶ基準(手前なら距離、near があれば near までの距離の 2 乗)
             Part bestPart = null;
             var bestTri = -1;
             var bestU = 0f;
@@ -389,13 +401,14 @@ namespace faketuna.spoitable_color_changer.editor
 
             foreach (var part in _parts)
             {
-                if (!part.Bounds.IntersectRay(ray, out var enter) || enter > best) continue;
+                // 手前を探すときだけ、今の当たりより奥の塊を飛ばせる
+                if (!part.Bounds.IntersectRay(ray, out var enter) || (!useNear && enter > best)) continue;
                 var tris = part.Triangles;
                 var world = part.World;
                 var count = tris.Length / 3;
                 for (var c = 0; c < part.Chunks.Length; c++)
                 {
-                    if (!part.Chunks[c].IntersectRay(ray, out var chunkEnter) || chunkEnter > best) continue;
+                    if (!part.Chunks[c].IntersectRay(ray, out var chunkEnter) || (!useNear && chunkEnter > best)) continue;
                     var end = Mathf.Min(count, (c + 1) * ChunkSize);
                     for (var t = c * ChunkSize; t < end; t++)
                     {
@@ -432,7 +445,18 @@ namespace faketuna.spoitable_color_changer.editor
                         var v = (dx * qx + dy * qy + dz * qz) * inv;
                         if (v < 0f || u + v > 1f) continue;
                         var distance = (e2x * qx + e2y * qy + e2z * qz) * inv;
-                        if (distance <= 1e-6f || distance >= best) continue;
+                        if (distance <= 1e-6f) continue;
+                        var score = distance;
+                        if (useNear)
+                        {
+                            var hx = ox + dx * distance - reference.x;
+                            var hy = oy + dy * distance - reference.y;
+                            var hz = oz + dz * distance - reference.z;
+                            score = hx * hx + hy * hy + hz * hz;
+                        }
+
+                        if (score >= bestScore) continue;
+                        bestScore = score;
                         best = distance;
                         bestPart = part;
                         bestTri = t;
@@ -519,21 +543,29 @@ namespace faketuna.spoitable_color_changer.editor
             s_material = null;
         }
 
-        /// <summary>mesh の上に mask を color で重ねる。シーンビューの Repaint の中で呼ぶ。</summary>
-        public static void Draw(SceneMesh mesh, Texture mask, Color color, Texture source)
+        /// <summary>
+        /// mesh の上に mask を color で重ねる。シーンビューの Repaint の中で呼ぶ。visible なら見えている面に、
+        /// hidden ならほかの面に隠れた部分に薄く重ねる(手前の髪の奥をなぞっているときの透かし表示)。
+        /// </summary>
+        public static void Draw(SceneMesh mesh, Texture mask, Color color, Texture source, bool visible = true,
+            bool hidden = false)
         {
-            if (mesh == null || mask == null || source == null) return;
+            if (mesh == null || mask == null || source == null || (!visible && !hidden)) return;
             var mat = Material;
             if (mat == null) return;
             mat.SetTexture(MaskTexId, mask);
             mat.SetColor(ColorId, color);
             mat.SetVector(WrapId, new Vector4(WrapValue(source.wrapModeU), WrapValue(source.wrapModeV), 0f, 0f));
-            foreach (var part in mesh.Parts)
+            for (var pass = 0; pass < 2; pass++)
             {
-                if (part.Mesh == null || part.Source.SubMesh >= part.Mesh.subMeshCount) continue;
-                mat.SetVector(StId, part.Source.St);
-                mat.SetPass(0);
-                Graphics.DrawMeshNow(part.Mesh, part.LocalToWorld, part.Source.SubMesh);
+                if (pass == 0 ? !visible : !hidden) continue;
+                foreach (var part in mesh.Parts)
+                {
+                    if (part.Mesh == null || part.Source.SubMesh >= part.Mesh.subMeshCount) continue;
+                    mat.SetVector(StId, part.Source.St);
+                    mat.SetPass(pass);
+                    Graphics.DrawMeshNow(part.Mesh, part.LocalToWorld, part.Source.SubMesh);
+                }
             }
 
             mat.SetTexture(MaskTexId, null);

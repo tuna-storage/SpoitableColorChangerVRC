@@ -179,12 +179,14 @@ namespace faketuna.spoitable_color_changer.editor
                 case Tool.Pen:
                     brushRadius = ToolSlider("太さ", "ブラシの半径(画素)", brushRadius, 1f, 512f);
                     brushStrength = ToolSlider("強さ", "1 回のストロークで塗る濃さ", brushStrength, 0.01f, 1f);
+                    DrawTaperSettings(session);
                     break;
                 case Tool.Brush:
                 case Tool.Eraser:
                     brushRadius = ToolSlider("太さ", "ブラシの半径(画素)", brushRadius, 1f, 512f);
                     brushHardness = ToolSlider("硬さ", "小さいほど縁がぼける", brushHardness, 0f, 1f);
                     brushStrength = ToolSlider("強さ", "1 回のストロークで塗る濃さ", brushStrength, 0.01f, 1f);
+                    DrawTaperSettings(session);
                     break;
                 case Tool.Bucket:
                     tolerance = ToolSlider("許容範囲", "OKLab での色の距離。大きいほど広く塗る", tolerance, 0.005f, 0.3f);
@@ -207,6 +209,7 @@ namespace faketuna.spoitable_color_changer.editor
                         GUILayout.Toolbar(selectBrushSubtract ? 1 : 0, BrushOpContents, EditorStyles.miniButton) == 1;
                     brushRadius = ToolSlider("太さ", "ブラシの半径(画素)", brushRadius, 1f, 512f);
                     brushHardness = ToolSlider("硬さ", "小さいほど選択範囲の縁がぼける", brushHardness, 0f, 1f);
+                    DrawTaperSettings(session);
                     break;
                 case Tool.UvIsland:
                     selectionOp = GUILayout.Toolbar(selectionOp, OpContents, EditorStyles.miniButton);
@@ -258,7 +261,7 @@ namespace faketuna.spoitable_color_changer.editor
                 case Tool.UvIsland:
                     return "Ctrl: 選択済みの場所なら削る・それ以外は足す";
                 case Tool.SelectBrush:
-                    return "Ctrl: 選択済みから始めると削る・それ以外は足す\n[ ]: 太さ";
+                    return "Ctrl: 選択済みから始めると削る・それ以外は足す\n[ ]: 太さ\n" + TaperHint;
                 case Tool.Bucket:
                     return MaskSelection.Exists ? "選択範囲の中だけ塗る\nCtrl: 消す" : "Ctrl: 消す";
                 case Tool.Gradient:
@@ -266,9 +269,12 @@ namespace faketuna.spoitable_color_changer.editor
                 case Tool.ColorPath:
                     return ColorPathHint();
                 default:
-                    return MaskSelection.Exists ? "選択範囲の中だけ塗る\nCtrl: 塗る⇔消す\n[ ]: 太さ" : "Ctrl: 塗る⇔消す\n[ ]: 太さ";
+                    return (MaskSelection.Exists ? "選択範囲の中だけ塗る\nCtrl: 塗る⇔消す\n[ ]: 太さ" : "Ctrl: 塗る⇔消す\n[ ]: 太さ") +
+                           "\n" + TaperHint;
             }
         }
+
+        private const string TaperHint = "離すと入り・抜きが付く(直後なら値を変えて描き直せる)";
 
         private static GUIStyle s_warningLabel;
 

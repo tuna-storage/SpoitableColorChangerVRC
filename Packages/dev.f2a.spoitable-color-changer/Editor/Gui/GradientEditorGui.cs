@@ -310,36 +310,38 @@ namespace faketuna.spoitable_color_changer.editor
         /// <summary>まとめての操作と、HEX の一括入力。</summary>
         private void DrawTools(SerializedProperty stops, string key)
         {
-            if (Locked)
+            var locked = Locked;
+            if (locked)
             {
-                // 位置と数は点で決まるので、まとめての操作は出さない
+                // 位置と数は点で決まるので、ストップを足す・並べ直す操作は出さない(色は HEX でまとめて入れられる)
                 if (!string.IsNullOrEmpty(_layout.Hint)) GUILayout.Label(_layout.Hint, SccGui.Hint);
-                return;
             }
-
-            using (new EditorGUILayout.HorizontalScope())
+            else
             {
-                GUILayout.Space(4f);
-                using (new EditorGUI.DisabledScope(stops.arraySize >= SpoitableColorPreset.MaxStops))
+                using (new EditorGUILayout.HorizontalScope())
                 {
-                    if (GUILayout.Button(new GUIContent("+ ストップ", "いちばん広い隙間の真ん中に足す(バーのクリックでも足せる)"),
-                            EditorStyles.miniButtonLeft))
+                    GUILayout.Space(4f);
+                    using (new EditorGUI.DisabledScope(stops.arraySize >= SpoitableColorPreset.MaxStops))
                     {
-                        _selected[key] = AddStop(stops, WidestGapCenter(stops));
+                        if (GUILayout.Button(new GUIContent("+ ストップ", "いちばん広い隙間の真ん中に足す(バーのクリックでも足せる)"),
+                                EditorStyles.miniButtonLeft))
+                        {
+                            _selected[key] = AddStop(stops, WidestGapCenter(stops));
+                        }
                     }
-                }
 
-                if (GUILayout.Button(new GUIContent("均等に並べる", "位置の順のまま、等間隔にする"), EditorStyles.miniButtonMid))
-                {
-                    Distribute(stops);
-                }
-
-                if (GUILayout.Button(new GUIContent("左右反転", "暗い側と明るい側の色を入れ替える"), EditorStyles.miniButtonRight))
-                {
-                    for (var i = 0; i < stops.arraySize; i++)
+                    if (GUILayout.Button(new GUIContent("均等に並べる", "位置の順のまま、等間隔にする"), EditorStyles.miniButtonMid))
                     {
-                        var p = Position(stops, i);
-                        p.floatValue = 1f - p.floatValue;
+                        Distribute(stops);
+                    }
+
+                    if (GUILayout.Button(new GUIContent("左右反転", "暗い側と明るい側の色を入れ替える"), EditorStyles.miniButtonRight))
+                    {
+                        for (var i = 0; i < stops.arraySize; i++)
+                        {
+                            var p = Position(stops, i);
+                            p.floatValue = 1f - p.floatValue;
+                        }
                     }
                 }
             }
@@ -349,10 +351,12 @@ namespace faketuna.spoitable_color_changer.editor
                 GUILayout.Space(4f);
                 _hexDrafts.TryGetValue(key, out var draft);
                 _hexDrafts[key] = EditorGUILayout.TextField(draft ?? "");
-                if (GUILayout.Button(new GUIContent("HEX で一括", "例: #6B9D99 → #8ABDB1 → #A8DBC6(暗→明の順に、均等に並べる)"),
-                        EditorStyles.miniButton, GUILayout.Width(78f)))
+                var tooltip = locked
+                    ? $"例: #6B9D99 → #8ABDB1 → #A8DBC6(点の A から順に色を入れる。数は点と同じ {stops.arraySize} 個)"
+                    : "例: #6B9D99 → #8ABDB1 → #A8DBC6(暗→明の順に、均等に並べる)";
+                if (GUILayout.Button(new GUIContent("HEX で一括", tooltip), EditorStyles.miniButton, GUILayout.Width(78f)))
                 {
-                    var error = ApplyHexList(stops, _hexDrafts[key]);
+                    var error = ApplyHexList(stops, _hexDrafts[key], locked);
                     if (error == null)
                     {
                         _hexDrafts[key] = "";
@@ -445,8 +449,12 @@ namespace faketuna.spoitable_color_changer.editor
             }
         }
 
+        /// <param name="keepPositions">
+        /// 位置と数を変えずに色だけ入れる(Relative Grade)。位置の小さいストップから順に、つまり点の A から順に入れる
+        /// (PathStopLayout が k 番目に小さいストップを k 番目の点に出すのと同じ対応)。
+        /// </param>
         /// <returns>失敗したときのメッセージ。成功なら null</returns>
-        private static string ApplyHexList(SerializedProperty stops, string text)
+        private static string ApplyHexList(SerializedProperty stops, string text, bool keepPositions)
         {
             var colors = new List<ColorMath.Rgb>();
             var invalid = new List<string>();
@@ -457,6 +465,24 @@ namespace faketuna.spoitable_color_changer.editor
             }
 
             if (invalid.Count > 0) return "HEX として読めない値があります: " + string.Join(" ", invalid);
+            if (keepPositions)
+            {
+                if (colors.Count != stops.arraySize)
+                {
+                    return $"Relative Grade ではストップの数は点の数で決まります。HEX は点と同じ {stops.arraySize} 個にしてください(読み取れた数: {colors.Count})。";
+                }
+
+                var order = ColorPathConfig.RankOrder(Enumerable.Range(0, stops.arraySize)
+                    .Select(i => Mathf.Clamp01(Position(stops, i).floatValue)).ToList());
+                for (var k = 0; k < order.Length; k++)
+                {
+                    var c = colors[k];
+                    ColorOf(stops, order[k]).colorValue = new Color(c.R, c.G, c.B, 1f);
+                }
+
+                return null;
+            }
+
             if (colors.Count < SpoitableColorPreset.MinStops || colors.Count > SpoitableColorPreset.MaxStops)
             {
                 return $"HEX は {SpoitableColorPreset.MinStops}〜{SpoitableColorPreset.MaxStops} 個必要です(読み取れた数: {colors.Count})。";
