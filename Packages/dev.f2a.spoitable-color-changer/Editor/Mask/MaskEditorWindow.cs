@@ -100,6 +100,13 @@ namespace faketuna.spoitable_color_changer.editor
         private string _message = "";
         private double _messageTime;
 
+        /// <summary>開いているエディタ(色の比較ウィンドウが、対象と編集中のレイヤーを受け取るのに使う)。</summary>
+        internal static MaskEditorWindow Active { get; private set; }
+
+        internal SpoitableColorChanger Target => target;
+
+        internal string LayerName => _pendingLayerName ?? layerName;
+
         [MenuItem("Tools/faketuna/Spoitable Color Changer")]
         private static void OpenFromMenu()
         {
@@ -140,6 +147,7 @@ namespace faketuna.spoitable_color_changer.editor
 
         private void OnEnable()
         {
+            Active = this;
             wantsMouseMove = true;
             titleContent = new GUIContent("Spoitable Color Changer");
             SetupPresetGui();
@@ -155,6 +163,7 @@ namespace faketuna.spoitable_color_changer.editor
 
         private void OnDisable()
         {
+            if (Active == this) Active = null;
             Undo.undoRedoPerformed -= OnUndoRedo;
             SceneView.duringSceneGui -= OnSceneGUI;
             SceneView.duringSceneGui -= OnSceneGUIColorPath;
@@ -423,6 +432,18 @@ namespace faketuna.spoitable_color_changer.editor
                 }
 
                 GUILayout.FlexibleSpace();
+                using (new EditorGUI.DisabledScope(target == null))
+                {
+                    if (GUILayout.Button(new GUIContent("比較", "色の比較ウィンドウを開く(色相・彩度・明度を少しずつ変えた候補を、" +
+                                                              "アバターに当てて並べる)"), EditorStyles.toolbarButton,
+                            GUILayout.Width(40f)))
+                    {
+                        ColorCompareWindow.Open(target, LayerName);
+                        GUIUtility.ExitGUI();
+                    }
+                }
+
+                SccGui.VerticalSeparator();
                 DrawSceneToolbar();
 
                 if (IconButton(SccIcon.Undo, "元に戻す (Ctrl+Z)\n色の変更なども含めて、操作した順に戻す")) Undo.PerformUndo();

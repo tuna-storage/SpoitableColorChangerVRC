@@ -173,6 +173,62 @@ namespace faketuna.spoitable_color_changer.editor
             return last.lab;
         }
 
+        /// <summary>これより彩度(OKLCH の C)が小さい色は、色相を持たない(灰色)とみなす。</summary>
+        public const float AchromaticChroma = 0.002f;
+
+        /// <summary>sRGB 色の OKLCH の彩度 C と色相(ラジアン)。</summary>
+        public static float Chroma(Rgb srgb, out float hue)
+        {
+            var lab = LinearToOklab(SrgbToLinear(srgb));
+            hue = (float)Math.Atan2(lab.B, lab.A);
+            return (float)Math.Sqrt(lab.A * lab.A + lab.B * lab.B);
+        }
+
+        /// <summary>
+        /// sRGB 色を OKLCH の上でずらす。dHue は度、dChroma と dLightness は OKLCH の C と L に足す量。
+        /// C は 0 で、L は 0〜1 で止める。sRGB の範囲から出たら、L と色相を保ったまま C を下げて収める。
+        /// 灰色の色(色相がない)に C を足すときは fallbackHue(ラジアン)の向きに足す。fallbackHue が NaN なら灰色のまま。
+        /// </summary>
+        public static Rgb ShiftOklch(Rgb srgb, float dHue, float dChroma, float dLightness, float fallbackHue)
+        {
+            var lab = LinearToOklab(SrgbToLinear(srgb));
+            var c = (float)Math.Sqrt(lab.A * lab.A + lab.B * lab.B);
+            var chromatic = c >= AchromaticChroma;
+            var h = chromatic ? (float)Math.Atan2(lab.B, lab.A) : fallbackHue;
+            var l = Clamp01(lab.L + dLightness);
+            var newC = Math.Max(0f, c + dChroma);
+            if (!chromatic && float.IsNaN(h)) newC = c; // 向きが決まらないので、灰色のまま明るさだけ変える
+            if (float.IsNaN(h)) h = 0f;
+            h += dHue * (float)(Math.PI / 180.0);
+            return LinearToSrgb(GamutMap(l, newC, h));
+        }
+
+        /// <summary>OKLCH の (L, C, h) を linear RGB にする。sRGB の範囲から出るなら、L と h を保ったまま C を二分探索で下げる。</summary>
+        public static Rgb GamutMap(float l, float c, float hue)
+        {
+            var cos = (float)Math.Cos(hue);
+            var sin = (float)Math.Sin(hue);
+            var rgb = OklabToLinear(new Lab(l, c * cos, c * sin));
+            if (InGamut(rgb)) return ClampRgb(rgb);
+
+            float lo = 0f, hi = c;
+            for (var i = 0; i < 24; i++)
+            {
+                var mid = (lo + hi) * 0.5f;
+                if (InGamut(OklabToLinear(new Lab(l, mid * cos, mid * sin)))) lo = mid;
+                else hi = mid;
+            }
+
+            return ClampRgb(OklabToLinear(new Lab(l, lo * cos, lo * sin)));
+        }
+
+        /// <summary>linear RGB が sRGB の範囲(0〜1)に入っているか(計算の誤差の分は許す)。</summary>
+        public static bool InGamut(Rgb c)
+        {
+            const float eps = 1e-4f;
+            return c.R >= -eps && c.R <= 1f + eps && c.G >= -eps && c.G <= 1f + eps && c.B >= -eps && c.B <= 1f + eps;
+        }
+
         private static float Clamp01(float v)
         {
             return v < 0f ? 0f : v > 1f ? 1f : v;

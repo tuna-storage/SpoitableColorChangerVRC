@@ -150,9 +150,40 @@ namespace faketuna.spoitable_color_changer.editor
                 .ToArray();
         }
 
+        private PresetConfig(PresetConfig source, LayerConfig[] layers)
+        {
+            RangeMode = source.RangeMode;
+            BlackPoint = source.BlackPoint;
+            WhitePoint = source.WhitePoint;
+            RangeCurve = source.RangeCurve;
+            BlackKnee = source.BlackKnee;
+            WhiteKnee = source.WhiteKnee;
+            Midtone = source.Midtone;
+            Layers = layers;
+        }
+
         public static PresetConfig Capture(SpoitableColorPreset p)
         {
             return p == null ? null : new PresetConfig(p);
+        }
+
+        /// <summary>名前が layerName の最初のレイヤーの位置。なければ -1。</summary>
+        public int IndexOfLayer(string layerName)
+        {
+            return Array.FindIndex(Layers, l => l.Name == layerName);
+        }
+
+        /// <summary>
+        /// 名前が layerName の最初のレイヤーのストップを map で置き換えた複製(色の比較の候補に使う。元のプリセットは変えない)。
+        /// レイヤーがなければ自分を返す。
+        /// </summary>
+        public PresetConfig WithLayerStops(string layerName, Func<(float position, Color color)[], (float position, Color color)[]> map)
+        {
+            var index = IndexOfLayer(layerName);
+            if (index < 0) return this;
+            var layers = (LayerConfig[])Layers.Clone();
+            layers[index] = new LayerConfig(layers[index], map(layers[index].Stops));
+            return new PresetConfig(this, layers);
         }
 
         public bool Equals(PresetConfig other)
@@ -205,6 +236,16 @@ namespace faketuna.spoitable_color_changer.editor
             Stops = (l.stops ?? new List<ColorStop>())
                 .Select(s => (Mathf.Clamp01(s.position), s.color))
                 .ToArray();
+        }
+
+        /// <summary>source のストップだけを stops に置き換えた複製。</summary>
+        public LayerConfig(LayerConfig source, (float position, Color color)[] stops)
+        {
+            Name = source.Name;
+            Visible = source.Visible;
+            Opacity = source.Opacity;
+            Saturation = source.Saturation;
+            Stops = stops;
         }
 
         public bool Equals(LayerConfig other)

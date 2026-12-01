@@ -51,12 +51,22 @@ namespace faketuna.spoitable_color_changer.editor
             var preset = (SpoitableColorPreset)_so.FindProperty(nameof(SpoitableColorChanger.preset)).objectReferenceValue;
             var hasTexture = TargetResolver.TargetTextures(component).Count > 0;
             using (new EditorGUI.DisabledScope(!hasTexture))
+            using (new EditorGUILayout.HorizontalScope())
             {
                 if (GUILayout.Button(new GUIContent("エディタを開く", "テクスチャを見ながら、レイヤーの色とマスクを編集する"),
                         GUILayout.Height(30f)))
                 {
                     _so.ApplyModifiedProperties();
                     MaskEditorWindow.Open(component, null);
+                    GUIUtility.ExitGUI();
+                }
+
+                if (GUILayout.Button(new GUIContent("色の比較", "色相・彩度・明度を少しずつ変えた候補を、アバターに当てて並べるウィンドウを開く"),
+                        GUILayout.Height(30f), GUILayout.Width(90f)))
+                {
+                    _so.ApplyModifiedProperties();
+                    var editor = MaskEditorWindow.Active;
+                    ColorCompareWindow.Open(component, editor != null && editor.Target == component ? editor.LayerName : null);
                     GUIUtility.ExitGUI();
                 }
             }
