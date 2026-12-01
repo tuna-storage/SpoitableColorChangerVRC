@@ -98,6 +98,14 @@ namespace faketuna.spoitable_color_changer.editor
 
         protected IReadOnlyList<Vector3> Offsets => _offsets;
 
+        /// <summary>本体の、編集中のレイヤーのストップの今の色(sRGB)。レイヤーがなければ空。</summary>
+        protected List<Color> LayerColors()
+        {
+            var preset = target != null ? target.preset : null;
+            var layer = preset != null ? preset.layers.Find(l => l != null && l.name == layerName) : null;
+            return layer?.stops != null ? layer.stops.Select(s => s.color).ToList() : new List<Color>();
+        }
+
         protected bool HasTarget => target != null;
 
         /// <summary>候補を作り直す(ずれが変わったとき)。</summary>

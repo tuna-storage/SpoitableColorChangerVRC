@@ -26,6 +26,9 @@ namespace faketuna.spoitable_color_changer.editor
 
         private static readonly string[] Letters = { "H", "C", "L" };
 
+        /// <summary>すべて灰色のグラデーションに彩度を足すときの色相(OKLab の a 軸の向き。赤みのピンク)。</summary>
+        private const float NeutralHue = 0f;
+
         /// <summary>ずれのうち axis の成分。</summary>
         public static float Component(Vector3 offset, CompareAxis axis)
         {
@@ -58,12 +61,14 @@ namespace faketuna.spoitable_color_changer.editor
 
         /// <summary>
         /// グラデーションの全ストップに同じずれを与える(位置とアルファは変えない)。ずれが 0 ならそのまま返す。
-        /// 灰色のストップに彩度を足すときは、いちばん鮮やかなストップの色相の向きに足す(すべて灰色なら灰色のまま)。
+        /// 灰色のストップに彩度を足すときは、いちばん鮮やかなストップの色相の向きに足す。すべて灰色なら、
+        /// 色相の手がかりがないので NeutralHue を基準にする(色相のずれはそこから回す)。
         /// </summary>
         public static (float position, Color color)[] Shift((float position, Color color)[] stops, Vector3 offset)
         {
             if (stops == null || offset == Vector3.zero) return stops;
             var fallback = FallbackHue(stops);
+            if (float.IsNaN(fallback) && offset.y > 0f) fallback = NeutralHue;
             var result = new (float position, Color color)[stops.Length];
             for (var i = 0; i < stops.Length; i++) result[i] = (stops[i].position, Shift(stops[i].color, offset, fallback));
             return result;

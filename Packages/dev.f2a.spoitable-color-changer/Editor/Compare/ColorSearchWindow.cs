@@ -7,15 +7,37 @@ using UnityEngine;
 namespace faketuna.spoitable_color_changer.editor
 {
     /// <summary>
-    /// 色さがし。目隠しで候補を選んでいき、色相 → 彩度 → 明度の順に好みの色へ寄せていく。
-    /// 候補 5 つの並びは毎回ばらばらで、差も中心も見せない。内側の候補を選んだら間隔を半分にし(好みはこの近く)、
-    /// 端を選んだら同じ間隔のままその向きへ進む(好みはもっと先)。いちばん細かい間隔まで狭まるか「次へ」を押すと
-    /// 次の要素に進み、明度まで終わったら元の色と選んだ色を並べて、「適用」で本体に書き込む。
+    /// 色さがし。まず色相環をひと回り並べて「何色系にするか」を決め、そこから目隠しで候補を選んでいき、
+    /// 色相 → 彩度 → 明度の順に好みの色へ寄せていく。
+    /// 色の系統の段階は、今の色を真ん中に 45° ずつ回した 8 色を色相環の順に並べる(差が大きいので目隠しにしない)。
+    /// それ以降の段階は、候補 5 つの並びを毎回ばらばらにし、差も中心も見せない。内側の候補を選んだら間隔を半分にし
+    /// (好みはこの近く)、端を選んだら同じ間隔のままその向きへ進む(好みはもっと先)。いちばん細かい間隔まで
+    /// 狭まるか「次へ」を押すと次の段階に進み、明度まで終わったら元の色と選んだ色を並べて、「適用」で本体に書き込む。
     /// </summary>
     internal sealed class ColorSearchWindow : CompareWindowBase
     {
         private const int Count = 5;
-        private const int Finished = 3; // phase がこの値なら、さがし終わり
+
+        /// <summary>段階: 0 色の系統、1 色相、2 彩度、3 明度、4 さがし終わり。</summary>
+        private const int StageBase = 0;
+
+        private const int StageDone = 4;
+
+        private static readonly string[] StageLabels = { "色の系統", "色相", "彩度", "明度" };
+
+        /// <summary>色の系統の段階で並べる数と間隔(今の色を真ん中に、色相環をひと回り)。</summary>
+        private const int BaseCount = 8;
+
+        private const int BaseCenter = 3;
+        private const float BaseSpacing = 45f;
+
+        /// <summary>
+        /// 色の系統の段階で、いちばん鮮やかなストップの彩度(OKLCH の C)がこれより低い(灰色に近い)ときは、
+        /// 色相を回しても差が出ないので、BaseShowChroma まで全ストップに彩度を足して見せる。
+        /// </summary>
+        private const float BaseMinChroma = 0.06f;
+
+        private const float BaseShowChroma = 0.08f;
 
         /// <summary>要素ごとの、始めの間隔といちばん細かい間隔(色相は度、彩度は C、明度は L)。</summary>
         private static readonly float[] StartStep = { 20f, 0.04f, 0.08f };
@@ -28,29 +50,36 @@ namespace faketuna.spoitable_color_changer.editor
         {
             public Vector3 offset;
             public float interval;
-            public int phase;
+            public int stage;
             public int picks;
 
-            // この回に目隠しの記録へ足した向き(戻したときに取り消す)。「次へ」では足さない
+            // この回に目隠しの記録へ足した向き(戻したときに取り消す)。色の系統と「次へ」では足さない
             public bool recorded;
             public float recordedDiff;
         }
 
-        [SerializeField] private int phase;           // 0: 色相、1: 彩度、2: 明度、3: さがし終わり
+        /// <summary>保存する状態の版。段階の数え方などを変えたら上げる(前の版の途中の状態は意味が変わるので捨てる)。</summary>
+        private const int StateVersion = 2;
+
+        [SerializeField] private int stateVersion;
+        [SerializeField] private int stage;           // StageLabels の番号。StageDone ならさがし終わり
         [SerializeField] private Vector3 offset;      // 今いちばん好みの色(本体の色からのずれ)
         [SerializeField] private float interval = 20f;
-        [SerializeField] private int picks;           // この要素で選んだ回数(表示用)
+        [SerializeField] private int picks;           // この段階で選んだ回数(表示用)
         [SerializeField] private int[] order;         // 候補の並び(毎回ばらばら)
         [SerializeField] private List<Step> history = new List<Step>();
+
+        private bool _boosted; // 色の系統の段階で、灰色に近いので彩度を足して見せている
 
         protected override string Title => "色さがし";
 
         protected override string NoTargetHint =>
             "Spoitable Color Changer のエディタの「色さがし」ボタンか、インスペクタの「色さがし」から開いてください。";
 
-        private bool Done => phase >= Finished;
+        private bool Done => stage >= StageDone;
 
-        private CompareAxis Axis => (CompareAxis)Mathf.Clamp(phase, 0, 2);
+        /// <summary>今の段階で変える要素(色の系統と色相はどちらも色相)。</summary>
+        private CompareAxis Axis => stage <= 1 ? CompareAxis.Hue : stage == 2 ? CompareAxis.Chroma : CompareAxis.Lightness;
 
         [MenuItem("Tools/faketuna/Spoitable Color Changer (色さがし)")]
         private static void OpenFromMenu()
@@ -65,6 +94,15 @@ namespace faketuna.spoitable_color_changer.editor
             OpenWindow<ColorSearchWindow>(component, layer, "色さがし");
         }
 
+        protected override void OnEnable()
+        {
+            base.OnEnable();
+            // 前の版で保存された途中の状態(ずれ・間隔・履歴)は、段階の意味が違うので最初からにする
+            if (stateVersion == StateVersion) return;
+            stateVersion = StateVersion;
+            Restart();
+        }
+
         protected override void OnTargetChanged()
         {
             Restart();
@@ -75,7 +113,7 @@ namespace faketuna.spoitable_color_changer.editor
             base.OnLayerChanged(previous, renamed);
             // 名前を変えただけなら続ける。別のレイヤーに移ったら、そのレイヤーの色で最初からさがす
             if (renamed) return;
-            var wasSearching = phase > 0 || picks > 0 || offset != Vector3.zero;
+            var wasSearching = stage > 0 || picks > 0 || offset != Vector3.zero;
             Restart();
             if (wasSearching && !string.IsNullOrEmpty(previous)) SetMessage("レイヤーが変わったので、最初からにしました");
         }
@@ -84,38 +122,79 @@ namespace faketuna.spoitable_color_changer.editor
 
         protected override Vector3[] CandidateOffsets()
         {
+            _boosted = false;
             // さがし終わったら、元の色と選んだ色の 2 つを並べる
             if (Done) return new[] { Vector3.zero, offset };
+            if (stage == StageBase) return BaseOffsets();
             if (order == null || order.Length != Count) order = Shuffled(Count);
             return CompareVariation.Candidates(offset, Axis, Count, interval);
         }
 
+        /// <summary>色の系統の候補。今の色を真ん中(BaseCenter)に、45° ずつ回した色を色相環の順に並べる。</summary>
+        private Vector3[] BaseOffsets()
+        {
+            var chroma = 0f;
+            foreach (var c in LayerColors())
+            {
+                chroma = Mathf.Max(chroma, ColorMath.Chroma(new ColorMath.Rgb(c.r, c.g, c.b), out _));
+            }
+
+            var boost = chroma < BaseMinChroma ? BaseShowChroma - chroma : 0f;
+            _boosted = boost > 0f;
+            var result = new Vector3[BaseCount];
+            for (var i = 0; i < BaseCount; i++)
+            {
+                result[i] = offset + new Vector3((i - BaseCenter) * BaseSpacing, boost, 0f);
+            }
+
+            return result;
+        }
+
         protected override int CandidateAt(int column)
         {
-            if (!Done && order != null && order.Length == Count && column >= 0 && column < Count) return order[column];
+            if (stage != StageBase && !Done && order != null && order.Length == Count && column >= 0 && column < Count)
+            {
+                return order[column];
+            }
+
             return column;
         }
 
         protected override string ColumnLabel(int column)
         {
-            if (!Done) return "?";
-            return column == 0 ? "元の色" : "選んだ色";
+            if (Done) return column == 0 ? "元の色" : "選んだ色";
+            if (stage != StageBase) return "?";
+            return column == BaseCenter
+                ? _boosted ? "今の色(彩度↑)" : "今の色"
+                : CompareVariation.Label(CompareAxis.Hue, (column - BaseCenter) * BaseSpacing);
         }
 
         protected override bool ColumnMarked(int column)
         {
-            // さがしている間は、どれが今の色かが分からないよう、どの列も示さない
-            return Done && column == 1;
+            // 色の系統では今の色を、終わったら選んだ色を示す。目隠しの段階では、どれが今の色かが分からないよう示さない
+            if (Done) return column == 1;
+            return stage == StageBase && column == BaseCenter;
         }
 
         protected override void OnCellClicked(int column)
         {
-            if (!Done) Pick(CandidateAt(column));
+            if (Done) return;
+            if (stage == StageBase) PickBase(column);
+            else Pick(CandidateAt(column));
         }
 
         private Step Current()
         {
-            return new Step { offset = offset, interval = interval, phase = phase, picks = picks };
+            return new Step { offset = offset, interval = interval, stage = stage, picks = picks };
+        }
+
+        /// <summary>色の系統を選んだ。その色(足した彩度も含めて)を中心に、細かい色相へ進む。</summary>
+        private void PickBase(int column)
+        {
+            if (column < 0 || column >= Offsets.Count) return;
+            history.Add(Current());
+            offset = Offsets[column];
+            NextStage();
         }
 
         private void Pick(int candidate)
@@ -138,7 +217,7 @@ namespace faketuna.spoitable_color_changer.editor
                 interval *= 0.5f;
                 if (interval < EndStep[(int)Axis] * 0.999f)
                 {
-                    NextPhase();
+                    NextStage();
                     return;
                 }
             }
@@ -153,23 +232,23 @@ namespace faketuna.spoitable_color_changer.editor
             MarkCandidatesDirty();
         }
 
-        private void NextPhase()
+        private void NextStage()
         {
-            phase = Mathf.Min(phase + 1, Finished);
+            stage = Mathf.Min(stage + 1, StageDone);
             picks = 0;
-            if (!Done) interval = StartStep[phase];
+            if (!Done) interval = StartStep[(int)Axis];
             NewRound();
             SetMessage(Done
                 ? "さがし終わりました。元の色と見比べて、よければ「適用」を押してください"
-                : $"{CompareVariation.AxisLabels[phase]}に進みました");
+                : $"{StageLabels[stage]}に進みました");
         }
 
-        /// <summary>今の要素をここで終えて、次の要素に進む。</summary>
+        /// <summary>今の段階をここで終えて、次の段階に進む。</summary>
         private void Skip()
         {
             if (Done) return;
             history.Add(Current());
-            NextPhase();
+            NextStage();
         }
 
         private void Back()
@@ -179,13 +258,13 @@ namespace faketuna.spoitable_color_changer.editor
             history.RemoveAt(history.Count - 1);
             if (step.recorded)
             {
-                var axis = (CompareAxis)Mathf.Clamp(step.phase, 0, 2);
+                var axis = step.stage <= 1 ? CompareAxis.Hue : step.stage == 2 ? CompareAxis.Chroma : CompareAxis.Lightness;
                 CompareBlindRecord.Remove(axis, step.recordedDiff, CompareVariation.Epsilon(axis));
             }
 
             offset = step.offset;
             interval = step.interval;
-            phase = step.phase;
+            stage = step.stage;
             picks = step.picks;
             NewRound();
             SetMessage("1 つ前に戻しました");
@@ -193,7 +272,7 @@ namespace faketuna.spoitable_color_changer.editor
 
         private void Restart()
         {
-            phase = 0;
+            stage = StageBase;
             offset = Vector3.zero;
             interval = StartStep[0];
             picks = 0;
@@ -229,25 +308,29 @@ namespace faketuna.spoitable_color_changer.editor
         {
             using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
             {
-                // 進み具合: 済んだ要素は薄く、今の要素は太字
-                for (var i = 0; i < CompareVariation.AxisLabels.Length; i++)
+                // 進み具合: 済んだ段階は薄く、今の段階は太字
+                for (var i = 0; i < StageLabels.Length; i++)
                 {
                     if (i > 0) GUILayout.Label("→", SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
-                    var style = i == phase ? SccGui.ToolbarBoldLabel : i < phase ? DoneLabel : SccGui.ToolbarLabel;
-                    GUILayout.Label($"{i + 1}. {CompareVariation.AxisLabels[i]}", style, GUILayout.ExpandWidth(false));
+                    var style = i == stage ? SccGui.ToolbarBoldLabel : i < stage ? DoneLabel : SccGui.ToolbarLabel;
+                    GUILayout.Label($"{i + 1}. {StageLabels[i]}", style, GUILayout.ExpandWidth(false));
                 }
 
-                if (!Done)
+                SccGui.VerticalSeparator();
+                if (Done)
                 {
-                    SccGui.VerticalSeparator();
-                    GUILayout.Label(new GUIContent($"間隔 {IntervalLabel()}・{picks + 1} 組目",
-                            "内側を選ぶと間隔が半分になり、いちばん細かくなったら次の要素に進む。端を選ぶと同じ間隔でその向きへ進む"),
+                    GUILayout.Label("さがし終わり", SccGui.ToolbarBoldLabel, GUILayout.ExpandWidth(false));
+                }
+                else if (stage == StageBase)
+                {
+                    GUILayout.Label(new GUIContent($"{BaseCount} 色", "今の色を真ん中に、色相を 45° ずつ回した色を並べる"),
                         SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
                 }
                 else
                 {
-                    SccGui.VerticalSeparator();
-                    GUILayout.Label("さがし終わり", SccGui.ToolbarBoldLabel, GUILayout.ExpandWidth(false));
+                    GUILayout.Label(new GUIContent($"間隔 {IntervalLabel()}・{picks + 1} 組目",
+                            "内側を選ぶと間隔が半分になり、いちばん細かくなったら次の段階に進む。端を選ぶと同じ間隔でその向きへ進む"),
+                        SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
                 }
 
                 GUILayout.FlexibleSpace();
@@ -261,14 +344,14 @@ namespace faketuna.spoitable_color_changer.editor
 
                 using (new EditorGUI.DisabledScope(Done))
                 {
-                    if (GUILayout.Button(new GUIContent("次へ", "この要素はここまでにして、次の要素に進む(明度なら結果へ)"),
+                    if (GUILayout.Button(new GUIContent("次へ", "この段階はここまでにして、次の段階に進む(明度なら結果へ)"),
                             EditorStyles.toolbarButton))
                     {
                         Skip();
                     }
                 }
 
-                if (GUILayout.Button(new GUIContent("最初から", "色相からさがし直す(選んだ色は捨てる)"), EditorStyles.toolbarButton))
+                if (GUILayout.Button(new GUIContent("最初から", "色の系統からさがし直す(選んだ色は捨てる)"), EditorStyles.toolbarButton))
                 {
                     Restart();
                 }
@@ -283,22 +366,28 @@ namespace faketuna.spoitable_color_changer.editor
             using (new EditorGUILayout.HorizontalScope(SccGui.StatusBar))
             {
                 var label = CompareVariation.Label(offset);
-                if (!Done)
+                if (Done)
                 {
-                    GUILayout.Label("いちばん好きなものをクリックしてください(並びは毎回ばらばら。差は最後に見せます)",
+                    GUILayout.Label("選んだ色: " + (label ?? "元の色と同じ"), SccGui.ToolbarBoldLabel,
+                        GUILayout.ExpandWidth(false));
+                }
+                else if (stage == StageBase)
+                {
+                    GUILayout.Label("何色系にするか、いちばん近いものをクリックしてください" +
+                                    (_boosted ? "(今の色は灰色に近いので、彩度を上げて見せています)" : ""),
                         SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
                 }
                 else
                 {
-                    GUILayout.Label("選んだ色: " + (label ?? "元の色と同じ"), SccGui.ToolbarBoldLabel,
-                        GUILayout.ExpandWidth(false));
+                    GUILayout.Label("いちばん好きなものをクリックしてください(並びは毎回ばらばら。差は最後に見せます)",
+                        SccGui.ToolbarLabel, GUILayout.ExpandWidth(false));
                 }
 
                 DrawMessages();
                 GUILayout.FlexibleSpace();
                 if (!Done) return;
 
-                if (GUILayout.Button(new GUIContent("やり直す", "選んだ色を捨てて、色相からさがし直す"), EditorStyles.toolbarButton))
+                if (GUILayout.Button(new GUIContent("やり直す", "選んだ色を捨てて、色の系統からさがし直す"), EditorStyles.toolbarButton))
                 {
                     Restart();
                 }
