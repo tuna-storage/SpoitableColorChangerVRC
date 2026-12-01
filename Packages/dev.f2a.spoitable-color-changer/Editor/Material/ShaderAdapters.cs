@@ -241,8 +241,8 @@ namespace faketuna.spoitable_color_changer.editor
                     return "テクスチャが設定されている";
                 case MaterialValueKind.Float when !string.IsNullOrEmpty(e.Texture) && Has(material, e.Texture) &&
                                                   material.GetTexture(e.Texture) == null:
-                    // 強さはあっても、テクスチャがなければ色は変わらない
-                    return null;
+                    // テクスチャがなくても、シェーダーは既定のテクスチャ(白など)をサンプルするので色は変わる
+                    return "中立の値と違う(テクスチャは未設定だが、強さが効いている)";
                 default:
                     return "中立の値と違う";
             }
